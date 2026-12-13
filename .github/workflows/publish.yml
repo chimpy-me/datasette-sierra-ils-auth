@@ -19,14 +19,16 @@ jobs:
       uses: actions/setup-python@v6
       with:
         python-version: ${{ matrix.python-version }}
-        cache: pip
-        cache-dependency-path: pyproject.toml
+    - name: Install uv
+      uses: astral-sh/setup-uv@v6
     - name: Install dependencies
       run: |
-        pip install . --group dev
+        uv venv --python ${{ matrix.python-version }} .venv
+        uv pip install -p .venv --require-hashes -r requirements-dev.txt
+        uv pip install -p .venv --no-deps -e .
     - name: Run tests
       run: |
-        python -m pytest
+        .venv/bin/python -m pytest
   deploy:
     runs-on: ubuntu-latest
     needs: [test]

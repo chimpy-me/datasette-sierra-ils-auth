@@ -1,6 +1,7 @@
 """`superuser`: an extra, from a reviewed file, that opens the maintenance pages and nothing else."""
 
 import json
+import os
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
@@ -29,8 +30,12 @@ def superusers_doc(*names, system="sierra"):
 
 
 def write_superusers(tmp_path, doc):
+    """Write via a temp file and a rename: a new file identity, so the reader's cache cannot serve the
+    old content even when the new text has the same length and lands in the same mtime tick."""
     path = tmp_path / SUPERUSERS_FILE
-    path.write_text(doc if isinstance(doc, str) else json.dumps(doc), encoding="utf-8")
+    tmp = tmp_path / (SUPERUSERS_FILE + ".tmp")
+    tmp.write_text(doc if isinstance(doc, str) else json.dumps(doc), encoding="utf-8")
+    os.replace(tmp, path)
     return path
 
 

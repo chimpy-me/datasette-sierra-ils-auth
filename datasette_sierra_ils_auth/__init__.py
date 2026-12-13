@@ -35,11 +35,6 @@ def get_sign_in_log(datasette) -> SignInLog:
     return datasette._sierra_sign_in_log
 
 
-def get_plugin_config(datasette) -> dict:
-    """Plugin config (`plugins: datasette-sierra-ils-auth:`)."""
-    return datasette.plugin_config(PLUGIN_NAME) or {}
-
-
 def get_groups_file(datasette) -> GroupsFile:
     """One GroupsFile per Datasette instance."""
     if getattr(datasette, "_sierra_groups_file", None) is None:

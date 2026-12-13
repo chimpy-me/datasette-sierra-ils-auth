@@ -16,7 +16,6 @@ from . import (
     COOKIE_NAMESPACE,
     get_sign_in_log,
     get_groups_file,
-    get_plugin_config,
     get_sierra_client,
 )
 
@@ -36,7 +35,7 @@ def client_address(datasette, request) -> str:
     Last, not first: a trusted reverse proxy appends the address it saw, so the
     rightmost entry is the client and earlier ones are client-supplied.
     """
-    if get_plugin_config(datasette).get("trust_forwarded"):
+    if settings.load(datasette).trust_forwarded:
         forwarded = request.headers.get("x-forwarded-for")
         if forwarded:
             last = forwarded.split(",")[-1].strip()

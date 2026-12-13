@@ -16,4 +16,4 @@ RUN uv pip install --system "datasette==1.0a48" .
 
 EXPOSE 8001
 
-CMD ["datasette", "--host", "0.0.0.0", "--port", "8001", "-c", "/config/datasette.yml", "--setting", "allow_signed_tokens", "off"]
+CMD ["datasette", "--host", "0.0.0.0", "--port", "8001", "-c", "/config/datasette.yml", "--setting", "allow_signed_tokens", "off", "--setting", "default_allow_download", "off"]

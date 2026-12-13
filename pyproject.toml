@@ -19,6 +19,7 @@ dependencies = [
 dev = [
     "pytest",
     "pytest-asyncio",
+    "build",
 ]
 
 [build-system]
@@ -41,5 +42,5 @@ asyncio_default_fixture_loop_scope = "function"
 markers = ["slow: builds a wheel and a venv and runs a real server; leave out with -m \"not slow\""]
 
 [tool.setuptools.package-data]
-datasette_sierra_ils_auth = ["static/*", "templates/*", "contract/*"]
+datasette_sierra_ils_auth = ["templates/*", "contract/*"]
 
