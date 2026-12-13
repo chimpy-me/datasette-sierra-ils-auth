@@ -74,6 +74,12 @@ def make_doc(**overrides) -> dict:
                     {"group": "patron-data", "via": "grant", "ends_on": "2020-01-01", "sign_in_window_days": 30},
                 ],
             },
+            {
+                "account": "acct-5",
+                "branch": "",
+                "identities": [{"system": "sierra", "name": "xsuper"}],
+                "groups": [{"group": "staff", "via": "rule", "sign_in_window_days": 90}],
+            },
         ],
     }
     doc.update(copy.deepcopy(overrides))

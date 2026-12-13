@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "staff-superusers 1.0.0",
+  "description": "The few people who look after the software on one host, placed there by hand. Each must also be in the staff-groups file. Unknown fields are allowed everywhere.",
+  "type": "object",
+  "required": ["contract", "version", "superusers"],
+  "properties": {
+    "contract": {"const": "staff-superusers"},
+    "version": {"const": "1.0.0"},
+    "superusers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["system", "name", "reason"],
+        "properties": {
+          "system": {"type": "string", "minLength": 1},
+          "name": {"type": "string", "minLength": 1},
+          "reason": {"type": "string", "pattern": "\\S"}
+        }
+      }
+    }
+  }
+}

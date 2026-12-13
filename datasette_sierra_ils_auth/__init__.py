@@ -8,14 +8,16 @@ import sqlite3
 import time
 from pathlib import Path
 
-from datasette import hookimpl
-from datasette.utils import StartupError
+from datasette import Response, hookimpl
+from datasette.permissions import PermissionSQL
+from datasette.utils import StartupError, request_wants_json
 from itsdangerous import BadSignature
 from sierra_ils_utils import SierraAPI
 
 from . import settings
 from .groups_file import FileState, GroupsFile
 from .sign_in_log import ScrubIncomplete, SignInLog
+from .superusers import SUPERUSER_ACTIONS, is_superuser
 
 PLUGIN_NAME = "datasette-sierra-ils-auth"
 
@@ -119,7 +121,21 @@ def actor_from_request(datasette, request):
         groups = view.groups_for(s.system, name)
         if groups is None:
             return None
-    return {"id": name, "display_name": name, "groups": groups}
+    actor = {"id": name, "display_name": name, "groups": groups}
+    # superuser needs the groups file GOOD and the person in it (both hold here when GOOD).
+    if view.state is FileState.GOOD and is_superuser(s.superusers_path, s.system, name):
+        actor["roles"] = ["superuser"]
+    return actor
+
+
+@hookimpl
+def permission_resources_sql(datasette, actor, action):
+    """A superuser is allowed the maintenance actions in SUPERUSER_ACTIONS, and nothing else."""
+    if action not in SUPERUSER_ACTIONS:
+        return None
+    if not isinstance(actor, dict) or "superuser" not in (actor.get("roles") or []):
+        return None
+    return PermissionSQL.allow(reason="superuser: looks after the software")
 
 
 @hookimpl
@@ -141,10 +157,72 @@ def menu_links(datasette, actor, request):
     return [{"href": datasette.urls.path("/-/sierra-auth/login"), "label": "Log in"}]
 
 
+REFUSED = "You are signed in as {}, but this page needs access your login does not have."
+NOTICES = {
+    FileState.STALE: "The staff list is out of date, so only basic staff access is on for now.",
+    FileState.UNUSABLE: "The staff list is missing or cannot be used, so only basic staff access is on for now.",
+}
+
+
 @hookimpl
 def forbidden(datasette, request, message):
-    """Datasette's own 403 page applies for now."""
-    return None
+    """A signed-in person on an HTML page is told who they are signed in as.
+
+    CSV, TSV and JSON addresses, and signed-out visitors, get Datasette's own answer.
+    """
+    actor = request.actor
+    if not isinstance(actor, dict) or not actor.get("id"):
+        return None
+    if request.path.split("?")[0].endswith((".csv", ".tsv")) or request_wants_json(request):
+        return None
+
+    async def inner():
+        headers = {}
+        datasette.add_cors_headers(request, headers)
+        html = await datasette.render_template(
+            "sierra_auth_error.html", {"error": REFUSED.format(actor["id"])}, request=request
+        )
+        return Response.html(html, status=403, headers=headers)
+
+    return inner
+
+
+def _notice(datasette, request) -> str | None:
+    """The notice for a signed-in person while the groups file is not GOOD."""
+    if not request.actor:
+        return None
+    text = NOTICES.get(get_groups_file(datasette).view().state)
+    return f'<p class="message-warning">{text}</p>' if text else None
+
+
+@hookimpl
+def top_homepage(datasette, request):
+    return _notice(datasette, request)
+
+
+@hookimpl
+def top_database(datasette, request, database):
+    return _notice(datasette, request)
+
+
+@hookimpl
+def top_table(datasette, request, database, table):
+    return _notice(datasette, request)
+
+
+@hookimpl
+def top_row(datasette, request, database, table, row):
+    return _notice(datasette, request)
+
+
+@hookimpl
+def top_query(datasette, request, database, sql):
+    return _notice(datasette, request)
+
+
+@hookimpl
+def top_stored_query(datasette, request, database, query_name):
+    return _notice(datasette, request)
 
 
 # Design 13a item 1: Datasette's own cookie plugin turns a signed `ds_actor` cookie
