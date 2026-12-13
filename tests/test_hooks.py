@@ -53,3 +53,5 @@ def test_nobody_is_signed_in_while_root_mode_is_on(ds, login):
     assert actor_from_request(ds, request)["id"] == login  # twin
     ds.root_enabled = True
     assert actor_from_request(ds, request) is None
+    ds.root_enabled = False  # started again without --root: the cookie was not ended
+    assert actor_from_request(ds, request)["id"] == login

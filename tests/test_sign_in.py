@@ -19,6 +19,9 @@ REFUSED = (
     "If it should be, ask the ILS team."
 )
 CLOSED = "Sign-in is closed for now because the staff list is missing or cannot be used."
+CLOSED_ROOT = (
+    "Sign-in is closed for now because this site is running in a maintenance mode. Please tell the ILS team."
+)
 
 
 async def started(monkeypatch, tmp_path, **kw):
@@ -240,3 +243,25 @@ async def test_password_is_nowhere_in_the_log(monkeypatch, tmp_path):
     rows = log_rows(tmp_path)
     assert {r[1] for r in rows} == {"login_failure", "login_refused", "login_success", "login_closed"}
     assert secret not in repr(rows)
+
+
+async def test_sign_in_is_closed_while_root_mode_is_on(monkeypatch, tmp_path):
+    """Nobody is signed in under `serve --root`, so the page says so and Sierra is not asked."""
+    ds, sierra = await started(monkeypatch, tmp_path)
+    page = await ds.client.get("/-/sierra-auth/login")
+    assert page.status_code == 200 and CLOSED_ROOT not in page.text
+    await sign_in(ds, "xmember")  # twin
+    sierra.calls.clear()
+
+    ds.root_enabled = True  # set after startup, as `serve --root` does
+    page = await ds.client.get("/-/sierra-auth/login")
+    assert page.status_code == 200 and CLOSED_ROOT in page.text
+    # Right or wrong password: the same answer, and it never counts as a failed attempt.
+    for password in [SIERRA_PW] + ["wrong"] * 6:
+        r = await post_login(ds, "xmember", password)
+        assert r.status_code == 503 and CLOSED_ROOT in r.text
+        assert session_cookie(r) is None
+    assert sierra.calls == []
+    rows = log_rows(tmp_path)
+    assert rows[0][1] == "login_success"
+    assert rows[1:] == [("xmember", "login_closed", "root mode is on (--root)")] * 7

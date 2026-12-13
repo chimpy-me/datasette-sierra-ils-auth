@@ -33,8 +33,12 @@ Datasette version. (The 0.3 releases are for older Datasette; see "Moving from
 
 Datasette's own cookie plugin is switched off by this add-on. So `ds_actor`
 cookies and signed API tokens do not sign anyone in. The add-on's cookie is the
-only way in. If the product is started with `--root`, nobody is signed in at all
-until it is started again without it.
+only way in, unless another installed plugin signs people in itself.
+
+If the product is started with `--root`, this add-on signs nobody in and the
+sign-in page says it is closed. Starting again without `--root` opens it; a cookie
+from before still works then, until it runs out. If another plugin signs somebody
+in as `root` while `--root` is on, Datasette gives that person every permission.
 
 ## Install
 
@@ -181,10 +185,8 @@ setting's value.
 3. The Datasette setting `allow_signed_tokens` is off
    (`--setting allow_signed_tokens off`).
 4. Datasette's root mode is off. With it on, any person whose login is `root`
-   would get every permission. This guard sees root mode only when a program
-   turns it on before startup. `datasette serve --root` turns it on after these
-   checks, so the product does start; the add-on then treats everyone as signed
-   out, even after a sign-in that Sierra accepts.
+   would get every permission. (This catches a program that turns it on before
+   startup. `datasette serve --root` is different: see the note below the list.)
 5. `SIERRA_AUTH_COOKIE_MAX_AGE`, when set, is a whole number from 1 to 86400.
 6. The sign-in log file (`SIERRA_AUTH_DB_PATH`, or `./sierra_auth.db`) is not
    also attached as a database. If it were, anyone could read it.
@@ -216,6 +218,9 @@ setting's value.
     exception: no table in the database has a gate of its own, and an `allow`
     block at the top or on the database covers everything in it.
 
+`datasette serve --root` turns root mode on after these checks, so it does start.
+The add-on then treats everyone as signed out and closes sign-in (see "What it does").
+
 Startup also opens the sign-in log database (see "Moving from 0.3" for what that
 does to an old file). If it cannot, or if the file has the old user and role
 tables but does not say it is a 0.3 sign-in log, startup stops and the file is
@@ -235,14 +240,16 @@ earlier copy. At any moment it is in one of three states:
 ### What a person is told when sign-in fails
 
 The order of checks in a sign-in is: the failed-attempt cap; empty fields; the
-file is UNUSABLE; Sierra checks the password; the file lookup. The file is asked
-after Sierra, so the page never tells a stranger who is on the list.
+product was started with `--root`; the file is UNUSABLE; Sierra checks the
+password; the file lookup. The file is asked after Sierra, so the page never
+tells a stranger who is on the list.
 
 | Case | Words | Status |
 |---|---|---|
 | Wrong login or password | "That login or password is not right. Capital letters matter in both." | 401 |
 | Right password, not in the file | "Your password is right, but this login is not on the staff list for this site. If it should be, ask the ILS team." | 403 |
 | File unusable | "Sign-in is closed for now because the staff list is missing or cannot be used." | 503 |
+| Started with `--root` | "Sign-in is closed for now because this site is running in a maintenance mode. Please tell the ILS team." | 503 |
 | Login or password left empty | "Username and password are required" | 400 |
 | Sierra did not answer | "Authentication service unavailable" | 503 |
 | The Sierra variables are not set | "Sierra API not configured" | 500 |
@@ -282,7 +289,7 @@ The schema is `datasette_sierra_ils_auth/contract/staff-superusers-1.0.0.schema.
 
 One table, `auth_log`, in the database at `SIERRA_AUTH_DB_PATH`. It records
 `login_success`, `login_failure`, `login_refused` (right password, not on the
-list), `login_closed` (file unusable), `login_throttled` and `logout`, with the
+list), `login_closed` (file unusable, or started with `--root`), `login_throttled` and `logout`, with the
 login and a short detail. Never a password. The log decides nothing.
 
 For a Sierra answer other than 204, the detail has `sierra_status=<status>` and,

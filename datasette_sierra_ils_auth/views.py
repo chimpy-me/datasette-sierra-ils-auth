@@ -51,6 +51,18 @@ WORDS_REFUSED = (
     "If it should be, ask the ILS team."
 )
 WORDS_CLOSED = "Sign-in is closed for now because the staff list is missing or cannot be used."
+WORDS_CLOSED_ROOT = (
+    "Sign-in is closed for now because this site is running in a maintenance mode. Please tell the ILS team."
+)
+
+
+def _closed(datasette, view) -> tuple[str, str] | None:
+    """(words for the page, detail for the log) while nobody can sign in, else None."""
+    if datasette.root_enabled:  # actor_from_request makes everyone nobody, so a sign-in would do nothing
+        return WORDS_CLOSED_ROOT, "root mode is on (--root)"
+    if view.state is FileState.UNUSABLE:
+        return WORDS_CLOSED, f"staff list unusable: {view.reason}"
+    return None
 
 
 async def _page(datasette, request, error, status=200):
@@ -63,13 +75,13 @@ async def _page(datasette, request, error, status=200):
 async def login(datasette, request):
     """Handle login form display and submission.
 
-    Order in a POST: throttle; empty fields; file unusable; Sierra; file lookup; cookie.
+    Order in a POST: throttle; empty fields; sign-in closed (root mode, file unusable); Sierra; file lookup; cookie.
     The file is asked after Sierra so the page never tells a stranger who is on the list.
     """
     groups_file = get_groups_file(datasette)
     if request.method == "GET":
-        closed = groups_file.view().state is FileState.UNUSABLE
-        return await _page(datasette, request, WORDS_CLOSED if closed else None)
+        closed = _closed(datasette, groups_file.view())
+        return await _page(datasette, request, closed[0] if closed else None)
 
     # POST - handle login
     form = await request.post_vars()
@@ -91,10 +103,10 @@ async def login(datasette, request):
         sign_in_log.record(sierra_login or "(empty)", "login_failure", "Missing credentials")
         return await _page(datasette, request, "Username and password are required", status=400)
 
-    view = groups_file.view()
-    if view.state is FileState.UNUSABLE:
-        sign_in_log.record(sierra_login, "login_closed", f"staff list unusable: {view.reason}")
-        return await _page(datasette, request, WORDS_CLOSED, status=503)
+    closed = _closed(datasette, groups_file.view())
+    if closed:
+        sign_in_log.record(sierra_login, "login_closed", closed[1])
+        return await _page(datasette, request, closed[0], status=503)
 
     sierra = get_sierra_client(datasette)
     if not sierra:
@@ -125,9 +137,10 @@ async def login(datasette, request):
     s = settings.load(datasette)
     # Look again: the file may have changed while Sierra was answering.
     view = groups_file.view()
-    if view.state is FileState.UNUSABLE:
-        sign_in_log.record(sierra_login, "login_closed", f"staff list unusable: {view.reason}")
-        return await _page(datasette, request, WORDS_CLOSED, status=503)
+    closed = _closed(datasette, view)
+    if closed:
+        sign_in_log.record(sierra_login, "login_closed", closed[1])
+        return await _page(datasette, request, closed[0], status=503)
     groups = view.groups_for(s.system, sierra_login)
     if groups is None:
         sign_in_log.record(sierra_login, "login_refused", "not on the staff list")

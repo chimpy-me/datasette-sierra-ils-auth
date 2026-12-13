@@ -186,8 +186,8 @@ def check_root_mode_off(datasette) -> None:
     """
     if getattr(datasette, "root_enabled", False):
         raise _fail(
-            "Datasette's root mode is on (--root), which would give every permission to a login named root; "
-            "start without --root."
+            "Datasette's root mode is on before startup (datasette.root_enabled is true), which would give every "
+            "permission to a login named root; leave it off."
         )
 
 

@@ -329,30 +329,47 @@ def test_start_without_allow_sql_false_exits_with_the_guard(venv, tmp_path):
     assert "allow_sql: false" in out
 
 
-@pytest.mark.parametrize("extra", [[], ["--root"]], ids=["without --root", "with --root"])
-def test_root_mode_signs_nobody_in(venv, tmp_path, extra):
+def test_root_mode_signs_nobody_in(venv, tmp_path):
     """`serve --root` switches root mode on after the startup hooks, so only a real server can show this.
 
     The login is named `root`, the one name Datasette gives every permission in root mode.
-    Without --root (the twin) the same login is an ordinary person in the file.
+    First without --root, where it is an ordinary person in the file; then the same cookie with it.
     """
     files = make_practice(tmp_path / "files")
     doc = make_doc()
     member = next(p for p in doc["principals"] if p["identities"][0]["name"] == "xmember")
     member["identities"][0]["name"] = "root"
     write_doc(files["groups"], doc)
-    work = tmp_path / "run"
-    work.mkdir()
-    p = Practice(venv, files, work, extra)
+
+    def seen(p, cookie):
+        actor = json.loads(http("GET", f"{p.url}{BASE}/-/actor.json", cookie=cookie)[2])["actor"]
+        return (actor and actor["id"], p.status("/ground/patrons", cookie), p.status("/-/permissions", cookie))
+
+    (tmp_path / "plain").mkdir()
+    p = Practice(venv, files, tmp_path / "plain")
     try:
         p.start()
-        root_mode = bool(extra)
-        assert ("/-/auth-token?token=" in p.log.read_text()) is root_mode  # root mode really is on
-        _, cookie = p.sign_in("root")
-        assert cookie is not None
-        actor = json.loads(http("GET", f"{p.url}{BASE}/-/actor.json", cookie=cookie)[2])["actor"]
-        seen = (actor and actor["id"], p.status("/ground/patrons", cookie), p.status("/-/permissions", cookie))
-        assert seen == ((None, 403, 403) if root_mode else ("root", 200, 403))
+        assert "/-/auth-token?token=" not in p.log.read_text()
+        status, cookie = p.sign_in("root")
+        assert status == 302 and cookie is not None
+        assert seen(p, cookie) == ("root", 200, 403)
+    finally:
+        p.stop()
+
+    (tmp_path / "root").mkdir()
+    p = Practice(venv, files, tmp_path / "root", ["--root"])
+    try:
+        p.start()
+        link = next(w for w in p.log.read_text().split() if "/-/auth-token?token=" in w)  # root mode is on
+        assert seen(p, cookie) == (None, 403, 403)
         assert p.status("/ground/open_list", cookie) == 200
+        # Sign-in says it is closed, and gives no cookie.
+        assert p.sign_in("root") == (503, None)
+        # The link Datasette prints gives its own cookie, which signs nobody in here.
+        status, headers, _ = http("GET", link)
+        ds_actor = next(v.split(";", 1)[0] for v in headers.get_all("Set-Cookie") if v.startswith("ds_actor="))
+        assert status == 302
+        assert seen(p, ds_actor) == (None, 403, 403)
+        assert seen(p, f"{cookie}; {ds_actor}") == (None, 403, 403)
     finally:
         p.stop()

@@ -28,7 +28,7 @@ tests/               by topic: the groups file, the superusers file, the sign-in
 ## Rules
 
 - The repository is public. Made-up logins only (xmember, xstaff, xadmin,
-  xsuper, xlapsed, xghost). No real name, host, login or export sample.
+  xsuper, xlapsed, xghost, and `root` in the root-mode tests). No real name, host, login or export sample.
 - Never push, tag, release or publish without the owner. Creating a GitHub
   release publishes to PyPI.
 - Datasette is pinned exactly (`datasette==1.0a48`). The lock,
@@ -40,6 +40,9 @@ tests/               by topic: the groups file, the superusers file, the sign-in
   `ts`, `env`, `system` and `staff` (whether the person held `staff` at
   sign-in). A cookie for another `env` or `system` is nobody. While the groups
   file is unusable, only `staff: true` gives `staff`; anyone else has no group.
+- While `datasette.root_enabled` is true, `actor_from_request` returns nobody and
+  sign-in is closed. `datasette serve --root` sets it after the startup hooks, so
+  no startup guard can do this job: keep both checks.
 - A startup guard that needs to look inside a database runs in the startup
   hook, never per request. Prove a leak against real Datasette before guarding
   it, and give each refusal test a twin that starts.

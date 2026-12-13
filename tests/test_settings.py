@@ -428,7 +428,7 @@ def test_root_mode_stops_startup(monkeypatch, tmp_path):
     # Set before startup, as a program building its own Datasette could. `datasette serve --root`
     # sets it after startup: see test_hooks.py and test_practice_product.py.
     ds.root_enabled = True
-    assert "--root" in refused(ds)
+    assert "root_enabled" in refused(ds)
     start(make_ds(monkeypatch, tmp_path))  # twin: root_enabled is False by default
 
 
