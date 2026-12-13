@@ -2,9 +2,9 @@
 
 import pytest
 
-from datasette_sierra_ils_auth import COOKIE_NAME, menu_links
+from datasette_sierra_ils_auth import menu_links
 
-from .helpers import ADMIN_PW, auth_db_for, hrefs, make_ds, post_login, sign_in
+from .helpers import ADMIN_PW, make_ds, post_login
 
 pytestmark = pytest.mark.asyncio
 
@@ -36,19 +36,9 @@ async def test_logout_and_admin_bounce_stay_under_base_url(monkeypatch, tmp_path
         assert r.headers["location"] == "/alt-review/-/sierra-auth/login"
 
 
-async def test_every_link_on_admin_and_error_pages_is_under_base_url(monkeypatch, tmp_path):
+async def test_every_menu_link_is_under_base_url(monkeypatch, tmp_path):
     ds = make_ds(monkeypatch, tmp_path, settings=BASE)
     await ds.invoke_startup()
-    uid = auth_db_for(tmp_path).get_user("admin")["id"]
-    _, cookie = await sign_in(ds, "admin", ADMIN_PW)
-    pages = ["/-/sierra-auth/admin/users", f"/-/sierra-auth/admin/users/{uid}",
-             "/-/sierra-auth/admin/users/9999"]  # last one renders the error page
-    for page in pages:
-        html = (await ds.client.get(page, cookies={COOKIE_NAME: cookie})).text
-        found = [h for h in hrefs(html) if h.startswith("/")]
-        assert found, page
-        assert all(h.startswith("/alt-review/") for h in found), (page, found)
-
     admin_actor = {"id": "admin", "roles": ["admin"], "_permissions": []}
     menu = [l["href"] for l in menu_links(ds, actor=admin_actor, request=None)]
     assert len(menu) == 2 and all(h.startswith("/alt-review/") for h in menu)

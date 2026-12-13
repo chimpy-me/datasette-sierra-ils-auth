@@ -36,7 +36,7 @@ BAD = {"code": 108, "specificCode": 0, "httpStatus": 400, "name": "Invalid crede
 
 
 async def setup(monkeypatch, tmp_path, plugin_config=None):
-    ds = make_ds(monkeypatch, tmp_path, plugin_config=plugin_config)
+    ds = make_ds(monkeypatch, tmp_path, **(plugin_config or {}))
     await ds.invoke_startup()
     return ds
 

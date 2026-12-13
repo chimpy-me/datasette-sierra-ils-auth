@@ -2,6 +2,7 @@
 Datasette plugin for authenticating staff users against Sierra ILS REST API.
 """
 
+import math
 import os
 import time
 from pathlib import Path
@@ -10,12 +11,17 @@ from datasette import hookimpl
 from itsdangerous import BadSignature
 from sierra_ils_utils import SierraAPI
 
+from . import settings
 from .auth_db import AuthDB
+from .groups_file import FileState, GroupsFile
 
 PLUGIN_NAME = "datasette-sierra-ils-auth"
 
 COOKIE_NAME = os.environ.get("SIERRA_AUTH_COOKIE_NAME", "ds_sierra_auth")
 COOKIE_MAX_AGE = int(os.environ.get("SIERRA_AUTH_COOKIE_MAX_AGE", 86400))
+COOKIE_NAMESPACE = "sierra-auth-2"
+# A cookie stamped further ahead than this is nobody (clock skew between hosts allowed).
+COOKIE_FUTURE_TOLERANCE = 60
 
 
 def get_auth_db(datasette) -> AuthDB:
@@ -32,6 +38,14 @@ def get_plugin_config(datasette) -> dict:
     return datasette.plugin_config(PLUGIN_NAME) or {}
 
 
+def get_groups_file(datasette) -> GroupsFile:
+    """One GroupsFile per Datasette instance."""
+    if getattr(datasette, "_sierra_groups_file", None) is None:
+        s = settings.load(datasette)
+        datasette._sierra_groups_file = GroupsFile(s.groups_path, s.environment)
+    return datasette._sierra_groups_file
+
+
 def get_sierra_client(datasette) -> SierraAPI | None:
     """Get the shared Sierra API client, or None if not configured."""
     return getattr(datasette, "_sierra_client", None)
@@ -39,7 +53,9 @@ def get_sierra_client(datasette) -> SierraAPI | None:
 
 @hookimpl
 def startup(datasette):
-    """Initialize the Sierra API client and admin account on startup."""
+    """Check the configuration, then initialize the Sierra API client and admin account."""
+    settings.check_startup(datasette)
+
     base_url = os.environ.get("SIERRA_API_BASE")
     client_key = os.environ.get("SIERRA_CLIENT_KEY")
     client_secret = os.environ.get("SIERRA_CLIENT_SECRET")
@@ -59,46 +75,49 @@ def startup(datasette):
         auth_db = get_auth_db(datasette)
         auth_db.create_or_update_admin(admin_password)
 
-    # Apply configured roles (idempotent; never removes an admin's grants)
-    seed_roles = get_plugin_config(datasette).get("seed_roles")
-    if seed_roles:
-        get_auth_db(datasette).apply_seed_roles(seed_roles)
+
+def _session_name(payload, environment: str) -> str | None:
+    """The login a session cookie's payload names, or None if it names nobody."""
+    if not isinstance(payload, dict):
+        return None
+    name, ts, env = payload.get("id"), payload.get("ts"), payload.get("env")
+    if not isinstance(name, str) or not name:
+        return None
+    if isinstance(ts, bool) or not isinstance(ts, (int, float)) or not math.isfinite(ts):
+        return None
+    if not isinstance(env, str) or env != environment:
+        return None
+    age = time.time() - ts
+    if age > COOKIE_MAX_AGE or -age > COOKIE_FUTURE_TOLERANCE:
+        return None
+    return name
 
 
 @hookimpl
 def actor_from_request(datasette, request):
-    """Build actor from session cookie and local auth database."""
+    """The signed-in person, with their groups from the staff-groups file, read on every request.
+
+    A file that cannot be used keeps anyone holding a good cookie at "staff".
+    """
     cookie = request.cookies.get(COOKIE_NAME)
     if not cookie:
         return None
-
     try:
-        payload = datasette.unsign(cookie, "sierra-auth")
+        payload = datasette.unsign(cookie, COOKIE_NAMESPACE)
     except BadSignature:
         return None
-
-    # Check session age
-    if time.time() - payload.get("ts", 0) > COOKIE_MAX_AGE:
+    s = settings.load(datasette)
+    name = _session_name(payload, s.environment)
+    if name is None:
         return None
-
-    sierra_login = payload.get("id")
-    if not sierra_login:
-        return None
-
-    # Fetch user with roles from local DB
-    auth_db = get_auth_db(datasette)
-    user = auth_db.get_user(sierra_login)
-    if not user or not user["is_active"]:
-        return None
-
-    permissions = auth_db.get_user_permissions(user["id"])
-
-    return {
-        "id": user["sierra_login"],
-        "display_name": user["display_name"] or user["sierra_login"],
-        "roles": user["roles"],
-        "_permissions": permissions,
-    }
+    view = get_groups_file(datasette).view()
+    if view.state is FileState.UNUSABLE:
+        groups = ["staff"]
+    else:
+        groups = view.groups_for(s.system, name)
+        if groups is None:
+            return None
+    return {"id": name, "display_name": name, "groups": groups}
 
 
 @hookimpl

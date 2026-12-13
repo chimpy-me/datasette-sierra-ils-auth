@@ -26,8 +26,8 @@ def test_the_add_on_s_hooks_are_registered():
 async def test_own_cookie_makes_a_person(monkeypatch, tmp_path):
     ds = make_ds(monkeypatch, tmp_path)
     await ds.invoke_startup()
-    actor = await actor_for(ds, own_cookie(ds, "admin"))
-    assert actor["id"] == "admin"
+    actor = await actor_for(ds, own_cookie(ds, "xadmin"))
+    assert actor["id"] == "xadmin"
 
 
 @pytest.mark.asyncio
@@ -59,8 +59,8 @@ async def test_malformed_expiry_does_not_crash(monkeypatch, tmp_path):
 async def test_both_cookies_gives_our_person(monkeypatch, tmp_path):
     ds = make_ds(monkeypatch, tmp_path)
     await ds.invoke_startup()
-    cookies = {"ds_actor": ds.sign({"a": {"id": "xmember"}}, "actor"), **own_cookie(ds, "admin")}
-    assert (await actor_for(ds, cookies))["id"] == "admin"
+    cookies = {"ds_actor": ds.sign({"a": {"id": "xmember"}}, "actor"), **own_cookie(ds, "xadmin")}
+    assert (await actor_for(ds, cookies))["id"] == "xadmin"
 
 
 CHECK = """

@@ -8,9 +8,11 @@ import time
 from datasette import Response
 
 from .throttle import Throttle
+from . import settings
 from . import (
     COOKIE_NAME,
     COOKIE_MAX_AGE,
+    COOKIE_NAMESPACE,
     get_auth_db,
     get_plugin_config,
     get_sierra_client,
@@ -151,10 +153,7 @@ async def login(datasette, request):
     # Successful authentication - get or create local user
     user = auth_db.get_user(sierra_login)
     if not user:
-        user = auth_db.create_user(
-            sierra_login,
-            default_role=get_plugin_config(datasette).get("default_role"),
-        )
+        user = auth_db.create_user(sierra_login)
 
     if not user["is_active"]:
         throttle.record_failure(sierra_login, addr)
@@ -178,7 +177,10 @@ async def login(datasette, request):
     response = Response.redirect(redirect_url)
     response.set_cookie(
         COOKIE_NAME,
-        datasette.sign({"id": user["sierra_login"], "ts": time.time()}, "sierra-auth"),
+        datasette.sign(
+            {"id": user["sierra_login"], "ts": time.time(), "env": settings.load(datasette).environment},
+            COOKIE_NAMESPACE,
+        ),
         max_age=COOKIE_MAX_AGE,
         httponly=True,
         secure=True,
@@ -196,7 +198,7 @@ async def logout(datasette, request):
     cookie = request.cookies.get(COOKIE_NAME)
     if cookie:
         try:
-            payload = datasette.unsign(cookie, "sierra-auth")
+            payload = datasette.unsign(cookie, COOKIE_NAMESPACE)
             sierra_login = payload.get("id")
             if sierra_login:
                 auth_db = get_auth_db(datasette)
