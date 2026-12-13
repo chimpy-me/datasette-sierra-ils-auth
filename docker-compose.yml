@@ -1,11 +1,18 @@
+# A development example. /config must hold datasette.yml (start from
+# examples/datasette.yml) and the staff-groups file it names. See "How to set
+# a product up" in README.md. Not built or run when this was written.
 services:
   datasette:
     build: .
     network_mode: host
     env_file:
       - .env
+    environment:
+      # The sign-in log lives on the volume, so it outlasts the container.
+      - SIERRA_AUTH_DB_PATH=/app/data/sierra_auth.db
     volumes:
       - datasette_data:/app/data
+      - ./config:/config:ro
 
 volumes:
   datasette_data:

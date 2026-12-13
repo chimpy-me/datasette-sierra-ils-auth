@@ -2,34 +2,45 @@
 Datasette plugin for authenticating staff users against Sierra ILS REST API.
 """
 
+import math
 import os
+import sqlite3
 import time
-from pathlib import Path
 
-from datasette import hookimpl
+from datasette import Response, hookimpl
+from datasette.permissions import PermissionSQL
+from datasette.utils import StartupError, request_wants_json
 from itsdangerous import BadSignature
 from sierra_ils_utils import SierraAPI
 
-from .auth_db import AuthDB
+from . import settings
+from .groups_file import FileState, GroupsFile
+from .sign_in_log import NotASignInLog, ScrubIncomplete, SignInLog
+from .superusers import SUPERUSER_ACTIONS, is_superuser
 
 PLUGIN_NAME = "datasette-sierra-ils-auth"
 
 COOKIE_NAME = os.environ.get("SIERRA_AUTH_COOKIE_NAME", "ds_sierra_auth")
-COOKIE_MAX_AGE = int(os.environ.get("SIERRA_AUTH_COOKIE_MAX_AGE", 86400))
+# Seconds, from 1 to 86400; None when SIERRA_AUTH_COOKIE_MAX_AGE is not usable, and then startup stops.
+COOKIE_MAX_AGE = settings.cookie_max_age(os.environ.get("SIERRA_AUTH_COOKIE_MAX_AGE"))
+COOKIE_NAMESPACE = "sierra-auth-2"
+# A cookie stamped further ahead than this is nobody (clock skew between hosts allowed).
+COOKIE_FUTURE_TOLERANCE = 60
 
 
-def get_auth_db(datasette) -> AuthDB:
-    """Get or create AuthDB instance."""
-    db_path = os.environ.get("SIERRA_AUTH_DB_PATH")
-    if not db_path:
-        # Default to current working directory
-        db_path = Path.cwd() / "sierra_auth.db"
-    return AuthDB(Path(db_path))
+def get_sign_in_log(datasette) -> SignInLog:
+    """One SignInLog per Datasette instance, at SIERRA_AUTH_DB_PATH (default: sierra_auth.db here)."""
+    if getattr(datasette, "_sierra_sign_in_log", None) is None:
+        datasette._sierra_sign_in_log = SignInLog(settings.sign_in_log_path())
+    return datasette._sierra_sign_in_log
 
 
-def get_plugin_config(datasette) -> dict:
-    """Plugin config from metadata (`plugins: datasette-sierra-ils-auth:`)."""
-    return datasette.plugin_config(PLUGIN_NAME) or {}
+def get_groups_file(datasette) -> GroupsFile:
+    """One GroupsFile per Datasette instance."""
+    if getattr(datasette, "_sierra_groups_file", None) is None:
+        s = settings.load(datasette)
+        datasette._sierra_groups_file = GroupsFile(s.groups_path, s.environment)
+    return datasette._sierra_groups_file
 
 
 def get_sierra_client(datasette) -> SierraAPI | None:
@@ -39,160 +50,213 @@ def get_sierra_client(datasette) -> SierraAPI | None:
 
 @hookimpl
 def startup(datasette):
-    """Initialize the Sierra API client and admin account on startup."""
-    base_url = os.environ.get("SIERRA_API_BASE")
-    client_key = os.environ.get("SIERRA_CLIENT_KEY")
-    client_secret = os.environ.get("SIERRA_CLIENT_SECRET")
+    """Check the configuration, then initialize the Sierra API client."""
 
-    if all([base_url, client_key, client_secret]):
-        datasette._sierra_client = SierraAPI(
-            base_url=base_url,
-            client_id=client_key,
-            client_secret=client_secret,
-        )
-    else:
-        datasette._sierra_client = None
+    async def inner():
+        # Async because some guards look inside the attached databases (views, table names).
+        await settings.check_startup(datasette, COOKIE_MAX_AGE)
+        try:
+            get_sign_in_log(datasette)  # the old tables are scrubbed now, not at the first sign-in
+        except NotASignInLog as e:
+            raise StartupError(
+                f"{PLUGIN_NAME}: SIERRA_AUTH_DB_PATH names a file that is not a sign-in log: {e}. "
+                "Point SIERRA_AUTH_DB_PATH at the sign-in log's own file."
+            ) from e
+        except (OSError, sqlite3.Error, ScrubIncomplete) as e:
+            raise StartupError(
+                f"{PLUGIN_NAME}: the sign-in log cannot be opened or cleaned of its old tables ({e}). "
+                "Check that SIERRA_AUTH_DB_PATH names a writable file and that nothing else is using it, "
+                "then start again."
+            ) from e
 
-    # Create/update built-in admin account if password is configured
-    admin_password = os.environ.get("SIERRA_AUTH_ADMIN_PASSWORD")
-    if admin_password:
-        auth_db = get_auth_db(datasette)
-        auth_db.create_or_update_admin(admin_password)
+        base_url = os.environ.get("SIERRA_API_BASE")
+        client_key = os.environ.get("SIERRA_CLIENT_KEY")
+        client_secret = os.environ.get("SIERRA_CLIENT_SECRET")
 
-    # Apply configured roles (idempotent; never removes an admin's grants)
-    seed_roles = get_plugin_config(datasette).get("seed_roles")
-    if seed_roles:
-        get_auth_db(datasette).apply_seed_roles(seed_roles)
+        if all([base_url, client_key, client_secret]):
+            datasette._sierra_client = SierraAPI(
+                base_url=base_url,
+                client_id=client_key,
+                client_secret=client_secret,
+            )
+        else:
+            datasette._sierra_client = None
+
+    return inner
+
+
+def _session(payload, environment: str, system: str) -> tuple[str, bool] | None:
+    """(login, held staff at sign-in) from a session cookie's payload, or None if it names nobody.
+
+    The cookie must be for this product's environment and identity system: the
+    same name in another system is a different person.
+    """
+    if not isinstance(payload, dict):
+        return None
+    name, ts, env = payload.get("id"), payload.get("ts"), payload.get("env")
+    if not isinstance(name, str) or not name:
+        return None
+    if isinstance(ts, bool) or not isinstance(ts, (int, float)):
+        return None
+    try:
+        ts = float(ts)  # an int too large for a float raises OverflowError
+    except OverflowError:
+        return None
+    if not math.isfinite(ts):
+        return None
+    if not isinstance(env, str) or env != environment:
+        return None
+    if payload.get("system") != system:
+        return None
+    age = time.time() - ts
+    if age > COOKIE_MAX_AGE or -age > COOKIE_FUTURE_TOLERANCE:
+        return None
+    return name, payload.get("staff") is True
 
 
 @hookimpl
 def actor_from_request(datasette, request):
-    """Build actor from session cookie and local auth database."""
+    """The signed-in person, with their groups from the staff-groups file, read on every request.
+
+    A file that cannot be used keeps `staff` for a person who held it at sign-in
+    (the cookie says so), and no group for anyone else.
+
+    While Datasette's root mode is on, nobody is signed in: Datasette would give
+    a login named `root` every permission. `datasette serve --root` switches it
+    on after the startup hooks, so the startup guard cannot see it.
+    """
+    if datasette.root_enabled:
+        return None
     cookie = request.cookies.get(COOKIE_NAME)
     if not cookie:
         return None
-
     try:
-        payload = datasette.unsign(cookie, "sierra-auth")
+        payload = datasette.unsign(cookie, COOKIE_NAMESPACE)
     except BadSignature:
         return None
-
-    # Check session age
-    if time.time() - payload.get("ts", 0) > COOKIE_MAX_AGE:
+    s = settings.load(datasette)
+    session = _session(payload, s.environment, s.system)
+    if session is None:
         return None
-
-    sierra_login = payload.get("id")
-    if not sierra_login:
-        return None
-
-    # Fetch user with roles from local DB
-    auth_db = get_auth_db(datasette)
-    user = auth_db.get_user(sierra_login)
-    if not user or not user["is_active"]:
-        return None
-
-    permissions = auth_db.get_user_permissions(user["id"])
-
-    return {
-        "id": user["sierra_login"],
-        "display_name": user["display_name"] or user["sierra_login"],
-        "roles": user["roles"],
-        "_permissions": permissions,
-    }
+    name, held_staff = session
+    view = get_groups_file(datasette).view()
+    if view.state is FileState.UNUSABLE:
+        groups = ["staff"] if held_staff else []
+    else:
+        groups = view.groups_for(s.system, name)
+        if groups is None:
+            return None
+    actor = {"id": name, "display": name, "groups": groups}
+    # superuser needs the groups file GOOD and the person in it (both hold here when GOOD).
+    if view.state is FileState.GOOD and is_superuser(s.superusers_path, s.system, name):
+        actor["roles"] = ["superuser"]
+    return actor
 
 
 @hookimpl
-def permission_allowed(datasette, actor, action, resource):
-    """Check if actor has permission for the given action."""
-    if actor is None:
-        return None  # Defer to other plugins/defaults
-
-    # Admins can do everything
-    if "admin" in actor.get("roles", []):
-        return True
-
-    permissions = actor.get("_permissions", [])
-
-    # Build permission key
-    if resource:
-        if isinstance(resource, str):
-            permission_key = f"{action}-{resource}"
-        else:
-            # resource might be a tuple like (database, table)
-            permission_key = f"{action}-{'-'.join(str(r) for r in resource)}"
-    else:
-        permission_key = action
-
-    if permission_key in permissions:
-        return True
-
-    # Return None to defer to other plugins/defaults
-    return None
+def permission_resources_sql(datasette, actor, action):
+    """A superuser is allowed the maintenance actions in SUPERUSER_ACTIONS, and nothing else."""
+    if action not in SUPERUSER_ACTIONS:
+        return None
+    if not isinstance(actor, dict) or "superuser" not in (actor.get("roles") or []):
+        return None
+    return PermissionSQL.allow(reason="superuser: looks after the software")
 
 
 @hookimpl
 def register_routes():
-    """Register login/logout and admin routes."""
-    from .views import login, logout, admin_users, admin_user_edit
+    """Register the sign-in and sign-out routes."""
+    from .views import login, logout
 
     return [
         (r"^/-/sierra-auth/login$", login),
         (r"^/-/sierra-auth/logout$", logout),
-        (r"^/-/sierra-auth/admin/users$", admin_users),
-        (r"^/-/sierra-auth/admin/users/(?P<user_id>\d+)$", admin_user_edit),
     ]
 
 
 @hookimpl
 def menu_links(datasette, actor, request):
-    """Add login/logout and admin links to the menu."""
+    """Log in for a signed-out visitor, Log out for a signed-in one."""
     if actor:
-        links = []
-        # Add admin link if user has permission
-        if "admin" in actor.get("roles", []) or "manage-users" in actor.get("_permissions", []):
-            links.append({"href": datasette.urls.path("/-/sierra-auth/admin/users"), "label": "Manage users"})
-        links.append({"href": datasette.urls.path("/-/sierra-auth/logout"), "label": "Log out"})
-        return links
-    else:
-        return [
-            {"href": datasette.urls.path("/-/sierra-auth/login"), "label": "Log in"},
-        ]
+        return [{"href": datasette.urls.path("/-/sierra-auth/logout"), "label": "Log out"}]
+    return [{"href": datasette.urls.path("/-/sierra-auth/login"), "label": "Log in"}]
+
+
+REFUSED = "You are signed in as {}, but this page needs access your login does not have."
+NOTICES = {
+    FileState.STALE: "The staff list is out of date, so only basic staff access is on for now.",
+    FileState.UNUSABLE: "The staff list is missing or cannot be used, so only basic staff access is on for now.",
+}
 
 
 @hookimpl
 def forbidden(datasette, request, message):
-    """Explain a 403 to a signed-in user who has no role yet.
+    """A signed-in person on an HTML page is told who they are signed in as.
 
-    Returns None when there is no actor, so Datasette's default page applies.
+    CSV, TSV and JSON addresses, and signed-out visitors, get Datasette's own answer.
     """
     actor = request.actor
-    if not has_no_role(actor):
+    if not isinstance(actor, dict) or not actor.get("id"):
+        return None
+    if request.path.split("?")[0].endswith((".csv", ".tsv")) or request_wants_json(request):
         return None
 
     async def inner():
-        return await no_role_response(datasette, request, actor)
+        headers = {}
+        datasette.add_cors_headers(request, headers)
+        html = await datasette.render_template(
+            "sierra_auth_error.html", {"error": REFUSED.format(actor["id"])}, request=request
+        )
+        return Response.html(html, status=403, headers=headers)
 
     return inner
 
 
-def has_no_role(actor) -> bool:
-    """A signed-in actor holding no role and no permission."""
-    return bool(actor) and not actor.get("roles") and not actor.get("_permissions")
+def _notice(datasette, request) -> str | None:
+    """The notice for a signed-in person while the groups file is not GOOD."""
+    if not request.actor:
+        return None
+    text = NOTICES.get(get_groups_file(datasette).view().state)
+    return f'<p class="message-warning">{text}</p>' if text else None
 
 
-async def no_role_response(datasette, request, actor):
-    from datasette import Response
+@hookimpl
+def top_homepage(datasette, request):
+    return _notice(datasette, request)
 
-    return Response.html(
-        await datasette.render_template(
-            "sierra_auth_error.html",
-            {
-                "error": (
-                    f"You are signed in as {actor.get('id')} but have no role yet; "
-                    "ask the administrator."
-                )
-            },
-            request=request,
-        ),
-        status=403,
-    )
+
+@hookimpl
+def top_database(datasette, request, database):
+    return _notice(datasette, request)
+
+
+@hookimpl
+def top_table(datasette, request, database, table):
+    return _notice(datasette, request)
+
+
+@hookimpl
+def top_row(datasette, request, database, table, row):
+    return _notice(datasette, request)
+
+
+@hookimpl
+def top_query(datasette, request, database, sql):
+    return _notice(datasette, request)
+
+
+@hookimpl
+def top_stored_query(datasette, request, database, query_name):
+    return _notice(datasette, request)
+
+
+# Design 13a item 1: Datasette's own cookie plugin turns a signed `ds_actor` cookie
+# into a signed-in person. This add-on's cookie must be the only way to become one,
+# so that plugin is blocked, for the whole process.
+# These two lines MUST stay the last lines of this module, after every hook function:
+# `from datasette.plugins import pm` can run Datasette's entry-point loading, which
+# registers this module while it is half-loaded, with no hooks yet, while
+# `pm.has_plugin` still says True. At the very end both import orders give every hook.
+from datasette.plugins import pm  # noqa: E402
+
+pm.set_blocked("datasette.actor_auth_cookie")

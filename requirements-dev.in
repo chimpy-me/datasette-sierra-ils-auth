@@ -1,0 +1,6 @@
+datasette==1.0a48
+jsonschema>=4.26
+sierra-ils-utils==0.1.0
+pytest
+pytest-asyncio
+build

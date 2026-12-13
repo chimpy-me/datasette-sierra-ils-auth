@@ -1,43 +1,21 @@
 """Tests for views.py - login and logout flows."""
 
 import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
-import tempfile
-from pathlib import Path
 
-from datasette.app import Datasette
+from datasette_sierra_ils_auth import COOKIE_NAME, COOKIE_NAMESPACE
 
-
-@pytest.fixture
-def temp_db_path():
-    """Create a temporary database path."""
-    with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as f:
-        yield f.name
-    Path(f.name).unlink(missing_ok=True)
+from .helpers import SIERRA_PW, FakeSierra, install_sierra, make_ds, own_cookie
 
 
 @pytest.fixture
-def mock_sierra_client():
-    """Create a mock Sierra API client."""
-    client = MagicMock()
-    client.async_request = AsyncMock()
-    return client
-
-
-def extract_csrftoken(response):
-    """Extract CSRF token from response cookies."""
-    for cookie in response.cookies.jar:
-        if cookie.name == "ds_csrftoken":
-            return cookie.value
-    return None
+def ds(monkeypatch, tmp_path):
+    return make_ds(monkeypatch, tmp_path)
 
 
 @pytest.mark.asyncio
-async def test_login_page_renders(temp_db_path):
+async def test_login_page_renders(ds):
     """GET /login should render the login form."""
-    with patch.dict("os.environ", {"SIERRA_AUTH_DB_PATH": temp_db_path}):
-        datasette = Datasette(memory=True)
-        response = await datasette.client.get("/-/sierra-auth/login")
+    response = await ds.client.get("/-/sierra-auth/login")
 
     assert response.status_code == 200
     assert "Log in" in response.text
@@ -46,210 +24,108 @@ async def test_login_page_renders(temp_db_path):
 
 
 @pytest.mark.asyncio
-async def test_login_requires_credentials(temp_db_path):
+async def test_login_requires_credentials(ds):
     """POST /login without credentials should show error."""
-    with patch.dict("os.environ", {"SIERRA_AUTH_DB_PATH": temp_db_path}):
-        datasette = Datasette(memory=True)
-
-        # Get CSRF token first
-        login_page = await datasette.client.get("/-/sierra-auth/login")
-        csrftoken = extract_csrftoken(login_page)
-
-        response = await datasette.client.post(
-            "/-/sierra-auth/login",
-            data={"username": "", "password": "", "csrftoken": csrftoken},
-        )
+    response = await ds.client.post(
+        "/-/sierra-auth/login",
+        data={"username": "", "password": ""},
+    )
 
     assert response.status_code == 400
     assert "required" in response.text.lower()
 
 
 @pytest.mark.asyncio
-async def test_login_without_sierra_config_shows_error(temp_db_path):
+async def test_login_without_sierra_config_shows_error(ds):
+    await ds.invoke_startup()
     """POST /login without Sierra API configured should show error."""
-    with patch.dict("os.environ", {
-        "SIERRA_AUTH_DB_PATH": temp_db_path,
-    }, clear=True):
-        datasette = Datasette(memory=True)
-        # Ensure no Sierra client
-        datasette._sierra_client = None
-
-        login_page = await datasette.client.get("/-/sierra-auth/login")
-        csrftoken = extract_csrftoken(login_page)
-
-        response = await datasette.client.post(
-            "/-/sierra-auth/login",
-            data={
-                "username": "testuser",
-                "password": "testpass",
-                "csrftoken": csrftoken,
-            },
-        )
+    response = await ds.client.post(
+        "/-/sierra-auth/login",
+        data={"username": "testuser", "password": "testpass"},
+    )
 
     assert response.status_code == 500
     assert "not configured" in response.text.lower()
 
 
 @pytest.mark.asyncio
-async def test_login_with_invalid_credentials(temp_db_path, mock_sierra_client):
-    """POST /login with invalid Sierra credentials should show error."""
-    # Mock Sierra returning 401
-    mock_response = MagicMock()
-    mock_response.status_code = 401
-    mock_sierra_client.async_request.return_value = mock_response
-
-    with patch.dict("os.environ", {"SIERRA_AUTH_DB_PATH": temp_db_path}, clear=True):
-        with patch("datasette_sierra_ils_auth.views.get_sierra_client", return_value=mock_sierra_client):
-            datasette = Datasette(memory=True)
-
-            login_page = await datasette.client.get("/-/sierra-auth/login")
-            csrftoken = extract_csrftoken(login_page)
-
-            response = await datasette.client.post(
-                "/-/sierra-auth/login",
-                data={
-                    "username": "baduser",
-                    "password": "badpass",
-                    "csrftoken": csrftoken,
-                },
-            )
+async def test_login_with_invalid_credentials(ds):
+    """POST /login with a password Sierra refuses should show the error."""
+    await ds.invoke_startup()
+    install_sierra(ds)
+    response = await ds.client.post(
+        "/-/sierra-auth/login",
+        data={"username": "xmember", "password": "badpass"},
+    )
 
     assert response.status_code == 401
-    assert "invalid" in response.text.lower()
+    assert "not right" in response.text
 
 
 @pytest.mark.asyncio
-async def test_login_success_sets_cookie(temp_db_path, mock_sierra_client):
-    """POST /login with valid credentials should set session cookie."""
-    # Mock Sierra returning 204 (success)
-    mock_response = MagicMock()
-    mock_response.status_code = 204
-    mock_sierra_client.async_request.return_value = mock_response
-
-    with patch.dict("os.environ", {"SIERRA_AUTH_DB_PATH": temp_db_path}, clear=True):
-        with patch("datasette_sierra_ils_auth.views.get_sierra_client", return_value=mock_sierra_client):
-            datasette = Datasette(memory=True)
-
-            login_page = await datasette.client.get("/-/sierra-auth/login")
-            csrftoken = extract_csrftoken(login_page)
-
-            response = await datasette.client.post(
-                "/-/sierra-auth/login",
-                data={
-                    "username": "gooduser",
-                    "password": "goodpass",
-                    "csrftoken": csrftoken,
-                },
-                follow_redirects=False,
-            )
+async def test_login_success_sets_cookie(ds):
+    """A good sign-in sets the add-on's cookie: new namespace, with the environment; it makes the person."""
+    await ds.invoke_startup()
+    install_sierra(ds)
+    response = await ds.client.post(
+        "/-/sierra-auth/login",
+        data={"username": "xmember", "password": SIERRA_PW},
+        follow_redirects=False,
+    )
 
     assert response.status_code == 302  # Redirect after login
-    # Check cookie was set
-    cookie_set = any(c.name == "ds_sierra_auth" for c in response.cookies.jar)
-    assert cookie_set
+    cookie = next(c.value for c in response.cookies.jar if c.name == COOKIE_NAME)
+    payload = ds.unsign(cookie, COOKIE_NAMESPACE)
+    assert set(payload) == {"id", "ts", "env", "system", "staff"}
+    assert (payload["id"], payload["env"], payload["system"], payload["staff"]) == ("xmember", "dev", "sierra", True)
+    actor = (await ds.client.get("/-/actor.json", cookies={COOKIE_NAME: cookie})).json()["actor"]
+    assert actor["groups"] == ["patron-data", "staff"]
 
 
 @pytest.mark.asyncio
-async def test_login_creates_user_on_first_login(temp_db_path, mock_sierra_client):
-    """First successful login should create user in local DB."""
-    mock_response = MagicMock()
-    mock_response.status_code = 204
-    mock_sierra_client.async_request.return_value = mock_response
-
-    with patch.dict("os.environ", {"SIERRA_AUTH_DB_PATH": temp_db_path}, clear=True):
-        with patch("datasette_sierra_ils_auth.views.get_sierra_client", return_value=mock_sierra_client):
-            datasette = Datasette(
-                memory=True,
-                metadata={"plugins": {"datasette-sierra-ils-auth": {
-                    "default_role": "viewer",
-                    "seed_roles": {"viewer": ["view-database-collection"]},
-                }}},
-            )
-            await datasette.invoke_startup()
-
-            login_page = await datasette.client.get("/-/sierra-auth/login")
-            csrftoken = extract_csrftoken(login_page)
-
-            # Login
-            await datasette.client.post(
-                "/-/sierra-auth/login",
-                data={
-                    "username": "newuser",
-                    "password": "pass",
-                    "csrftoken": csrftoken,
-                },
-                follow_redirects=False,
-            )
-
-            # Check user was created
-            from datasette_sierra_ils_auth.auth_db import AuthDB
-            auth_db = AuthDB(Path(temp_db_path))
-            user = auth_db.get_user("newuser")
-
-    assert user is not None
-    assert user["sierra_login"] == "newuser"
-    assert "viewer" in user["roles"]
-
-
-@pytest.mark.asyncio
-async def test_logout_redirects(temp_db_path):
-    """Logout should redirect to home."""
-    with patch.dict("os.environ", {"SIERRA_AUTH_DB_PATH": temp_db_path}, clear=True):
-        datasette = Datasette(memory=True)
-
-        response = await datasette.client.get(
-            "/-/sierra-auth/logout",
-            follow_redirects=False,
-        )
+async def test_logout_redirects(ds):
+    """Signing out goes home."""
+    response = await ds.client.post("/-/sierra-auth/logout", follow_redirects=False)
 
     assert response.status_code == 302  # Redirect
     assert response.headers.get("location") == "/"
 
 
-# Admin view tests
+LOGOUT = "/-/sierra-auth/logout"
 
-@pytest.mark.asyncio
-async def test_admin_users_requires_login(temp_db_path):
-    """Admin users page should redirect to login if not authenticated."""
-    with patch.dict("os.environ", {"SIERRA_AUTH_DB_PATH": temp_db_path}, clear=True):
-        datasette = Datasette(memory=True)
 
-        response = await datasette.client.get(
-            "/-/sierra-auth/admin/users",
-            follow_redirects=False,
-        )
-
-    assert response.status_code == 302
-    assert "login" in response.headers.get("location", "")
+def clears_cookie(response):
+    return any(
+        v.startswith(f'{COOKIE_NAME}="";') and "Max-Age=0" in v for v in response.headers.get_list("set-cookie")
+    )
 
 
 @pytest.mark.asyncio
-async def test_admin_users_requires_permission(temp_db_path):
-    """Admin users page should deny access without admin role."""
-    with patch.dict("os.environ", {"SIERRA_AUTH_DB_PATH": temp_db_path}, clear=True):
-        datasette = Datasette(memory=True)
-
-        # Create a non-admin actor
-        with patch("datasette_sierra_ils_auth.views.get_auth_db") as mock_get_db:
-            # Mock request with non-admin actor
-            response = await datasette.client.get(
-                "/-/sierra-auth/admin/users",
-                cookies={"ds_actor": datasette.sign({"a": {"id": "user", "roles": ["viewer"], "_permissions": []}}, "actor")},
-            )
-
-    assert response.status_code == 403
+async def test_opening_the_logout_address_signs_nobody_out(ds):
+    """A link or an image on another site can make a browser open an address: that must not sign anyone out."""
+    await ds.invoke_startup()
+    cookies = own_cookie(ds, "xmember")
+    page = await ds.client.get(LOGOUT, cookies=cookies, follow_redirects=False)
+    assert page.status_code == 200
+    assert "xmember" in page.text and '<form class="core" method="post">' in page.text
+    assert not clears_cookie(page)
+    # Signed out already: nothing to ask, so home.
+    anon = await ds.client.get(LOGOUT, follow_redirects=False)
+    assert anon.status_code == 302 and anon.headers["location"] == "/"
+    # The button does sign out.
+    out = await ds.client.post(LOGOUT, cookies=cookies, follow_redirects=False)
+    assert out.status_code == 302 and clears_cookie(out)
 
 
 @pytest.mark.asyncio
-async def test_admin_user_edit_requires_login(temp_db_path):
-    """Admin user edit page should redirect to login if not authenticated."""
-    with patch.dict("os.environ", {"SIERRA_AUTH_DB_PATH": temp_db_path}, clear=True):
-        datasette = Datasette(memory=True)
-
-        response = await datasette.client.get(
-            "/-/sierra-auth/admin/users/1",
-            follow_redirects=False,
-        )
-
-    assert response.status_code == 302
-    assert "login" in response.headers.get("location", "")
+@pytest.mark.parametrize(
+    "headers", [{"Sec-Fetch-Site": "cross-site"}, {"Origin": "https://elsewhere.example"}], ids=["fetch-site", "origin"]
+)
+async def test_another_site_cannot_post_a_logout(ds, headers):
+    """Datasette's own cross-site check refuses it; this pins that our route is behind it."""
+    await ds.invoke_startup()
+    cookies = own_cookie(ds, "xmember")
+    refused = await ds.client.post(LOGOUT, cookies=cookies, headers=headers, follow_redirects=False)
+    assert refused.status_code == 403 and not clears_cookie(refused)
+    same = await ds.client.post(LOGOUT, cookies=cookies, headers={"Sec-Fetch-Site": "same-origin"}, follow_redirects=False)
+    assert same.status_code == 302 and clears_cookie(same)

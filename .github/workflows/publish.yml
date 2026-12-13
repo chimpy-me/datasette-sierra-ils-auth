@@ -12,21 +12,23 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
     steps:
     - uses: actions/checkout@v5
     - name: Set up Python ${{ matrix.python-version }}
       uses: actions/setup-python@v6
       with:
         python-version: ${{ matrix.python-version }}
-        cache: pip
-        cache-dependency-path: pyproject.toml
+    - name: Install uv
+      uses: astral-sh/setup-uv@v6
     - name: Install dependencies
       run: |
-        pip install . --group dev
+        uv venv --python ${{ matrix.python-version }} .venv
+        uv pip install -p .venv --require-hashes -r requirements-dev.txt
+        uv pip install -p .venv --no-deps -e .
     - name: Run tests
       run: |
-        python -m pytest
+        .venv/bin/python -m pytest
   deploy:
     runs-on: ubuntu-latest
     needs: [test]

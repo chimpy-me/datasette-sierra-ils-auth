@@ -1,0 +1,8 @@
+# A made-up development example. Not for production as it stands.
+# What a configuration must hold, and the startup checks it must pass:
+# see "How to set a product up" in README.md. To gate a table, see
+# "Set up a product with a gated table" there.
+plugins:
+  datasette-sierra-ils-auth:
+    groups_path: /config/staff-groups.json
+    environment: dev
