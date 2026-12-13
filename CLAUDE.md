@@ -18,8 +18,11 @@ datasette_sierra_ils_auth/
   throttle.py        failed sign-in counter (in memory)
   contract/          schema files, RELEASED.sha256, shared examples
   templates/         sierra_auth_login.html, sierra_auth_error.html
-tests/               one file per module, plus test_practice_product.py
-                     (builds the wheel and runs a real server; marked slow)
+tests/               by topic: the groups file, the superusers file, the sign-in
+                     log, settings and guards, hooks and the actor, sign-in
+                     views and redirects, the cookie, notices, the throttle,
+                     and test_practice_product.py (builds the wheel and runs a
+                     real server; marked slow)
 ```
 
 ## Rules

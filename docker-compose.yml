@@ -1,3 +1,6 @@
+# A development example. /config must hold datasette.yml (start from
+# examples/datasette.yml) and the staff-groups file it names. See "How to set
+# a product up" in README.md. Not built or run when this was written.
 services:
   datasette:
     build: .
@@ -6,6 +9,7 @@ services:
       - .env
     volumes:
       - datasette_data:/app/data
+      - ./config:/config:ro
 
 volumes:
   datasette_data:

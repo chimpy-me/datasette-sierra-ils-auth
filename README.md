@@ -19,8 +19,10 @@ Datasette version. (The 0.3 releases are for older Datasette; see "Moving from
 - A separate file, the staff-groups file, lists who may sign in and which groups
   each person holds. The add-on does not decide that. It reads the file.
 - A person who is not in the file is refused, even with a correct password.
-- A signed cookie keeps the person signed in for 24 hours. The groups are read
-  from the file again on every request, so a change in the file shows up at once.
+- A signed cookie, set Secure, HttpOnly and SameSite=lax, keeps the person signed in for 24 hours. The groups are read
+  from the file again on every request, so a change in the file shows up at once. Because the cookie is Secure, over plain
+  http on any host other than localhost the browser will not send it and sign-in
+  will not stick: serve the product over https.
 - A table, database or query can be limited to a group with Datasette's own
   `allow` blocks (see "Set up a product with a gated table").
 - A few people on each host can be named `superuser`. That opens two maintenance
@@ -33,11 +35,16 @@ cookie is the only way in.
 
 ## Install
 
-Install it in the same environment as Datasette, with the exact Datasette it pins:
+1.0.0a1 is a pre-release and has not been published yet; the owner publishes it.
+Once it is, install it in the same environment as Datasette (the add-on pulls in
+the exact Datasette it pins):
 
 ```bash
-pip install datasette-sierra-ils-auth
+pip install --pre datasette-sierra-ils-auth
 ```
+
+The plain command, without `--pre`, installs the latest 0.3 release, which is for
+older Datasette. You can also name the version: `pip install datasette-sierra-ils-auth==1.0.0a1`.
 
 ## How to set a product up
 
@@ -48,19 +55,14 @@ A "product" here is one Datasette site that uses the add-on.
    `datasette_sierra_ils_auth/contract/` and in the lake's contract page.
 2. Set the three Sierra environment variables (see "Environment variables").
    The Sierra API key needs the Users Write role to check passwords.
-3. Add the plugin's settings to the product's `datasette.yaml`:
-
-   ```yaml
-   plugins:
-     datasette-sierra-ils-auth:
-       groups_path: /srv/data/staff-groups.json
-       environment: prod
-   ```
+3. Add the plugin's settings to the product's `datasette.yaml`. A small made-up
+   file to start from is `examples/datasette.yml` in the repository; it sets
+   `groups_path` and `environment`, the two required settings.
 
 4. Start Datasette with the signed-token setting off:
 
    ```bash
-   datasette serve my.db --config datasette.yaml --setting allow_signed_tokens off
+   datasette serve ground.db --config datasette.yaml --setting allow_signed_tokens off
    ```
 
 5. If you gate any table, also do the steps under "Set up a product with a
@@ -152,7 +154,9 @@ If the three Sierra variables are not all set, no one can sign in.
 Datasette will not start, and the message names what to change, unless all of
 these hold. None of the messages prints a setting's value.
 
-1. `groups_path` and `environment` are set, and `environment` is `prod` or `dev`.
+1. `groups_path` and `environment` are set (`groups_path` not blank), and
+   `environment` is `prod` or `dev`. When set, `system` and `superusers_path`
+   must be non-empty text, and `trust_forwarded` must be true or false.
 2. No retired 0.3 setting is present (listed in "Moving from 0.3"), and the
    variable `SIERRA_AUTH_ADMIN_PASSWORD` is not set.
 3. The Datasette setting `allow_signed_tokens` is off
@@ -194,6 +198,9 @@ after Sierra, so the page never tells a stranger who is on the list.
 | Wrong login or password | "That login or password is not right. Capital letters matter in both." | 401 |
 | Right password, not in the file | "Your password is right, but this login is not on the staff list for this site. If it should be, ask the ILS team." | 403 |
 | File unusable | "Sign-in is closed for now because the staff list is missing or cannot be used." | 503 |
+| Login or password left empty | "Username and password are required" | 400 |
+| Sierra did not answer | "Authentication service unavailable" | 503 |
+| The Sierra variables are not set | "Sierra API not configured" | 500 |
 
 A signed-in person who opens a page they may not see gets a page saying "You are
 signed in as (login), but this page needs access your login does not have."
