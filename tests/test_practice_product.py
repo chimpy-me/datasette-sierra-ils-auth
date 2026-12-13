@@ -130,7 +130,7 @@ def venv(tmp_path_factory):
     return v
 
 
-def make_practice(root: Path, *, allow_sql_false=True, allow_group="patron-data") -> dict:
+def make_practice(root: Path, *, allow_sql_false=True) -> dict:
     """The practice product's files: database, groups file, config. Returns their paths."""
     root.mkdir(parents=True, exist_ok=True)
     db = root / "ground.db"
@@ -143,7 +143,7 @@ def make_practice(root: Path, *, allow_sql_false=True, allow_group="patron-data"
     con.close()
     groups = root / "staff-groups.json"
     write_doc(groups, make_doc())
-    ground = {"tables": {"patrons": {"allow": {"groups": allow_group}}}}
+    ground = {"tables": {"patrons": {"allow": {"groups": "patron-data"}}}}
     if allow_sql_false:
         ground["allow_sql"] = False
     config = {
@@ -185,7 +185,7 @@ class Practice:
 
     def __init__(self, venv, files, tmp_path):
         self.venv, self.files, self.tmp_path = venv, files, tmp_path
-        self.stand_in = self.server = None
+        self.stand_in = self.server = self.logf = None
         self.sierra_port = free_port()
         self.port = free_port()
         self.url = f"http://127.0.0.1:{self.port}"
@@ -196,11 +196,11 @@ class Practice:
             [sys.executable, "-c", STAND_IN, str(self.sierra_port), SIERRA_PW],
             cwd=self.tmp_path, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
-        logf = open(self.log, "w")
+        self.logf = open(self.log, "w")
         self.server = subprocess.Popen(
             serve_cmd(self.venv, self.files, self.port),
             cwd=self.tmp_path, env=server_env(self.files, self.sierra_port),
-            stdout=logf, stderr=subprocess.STDOUT,
+            stdout=self.logf, stderr=subprocess.STDOUT,
         )
         deadline = time.time() + 90
         while time.time() < deadline:
@@ -214,8 +214,14 @@ class Practice:
         raise AssertionError("server did not answer 200:\n" + self.log.read_text())
 
     def stop(self):
-        stop(self.server)
-        stop(self.stand_in)
+        try:
+            stop(self.server)
+        finally:
+            try:
+                stop(self.stand_in)
+            finally:
+                if self.logf:
+                    self.logf.close()
 
     def status(self, path, cookie=None):
         return http("GET", f"{self.url}{BASE}{path}", cookie=cookie)[0]
@@ -275,9 +281,12 @@ def test_practice_product(venv, tmp_path):
         assert before == 200
         doc = make_doc()
         for principal in doc["principals"]:
-            if principal["identities"][0]["name"] == "xmember":
+            name = principal["identities"][0]["name"]
+            if name == "xmember":
                 principal["groups"] = [g for g in principal["groups"] if g["group"] != "patron-data"]
-        write_doc(files["groups"], doc)
+            if name == "xstaff":
+                principal["groups"].append({"group": "patron-data", "via": "grant", "sign_in_window_days": 30})
+        write_doc(files["groups"], doc)  # atomic: a temp file, then a rename
         deadline = time.time() + 30
         after = before
         while time.time() < deadline and after != 403:
@@ -285,6 +294,15 @@ def test_practice_product(venv, tmp_path):
             after = p.status("/ground/patrons", cookies["xmember"])
         assert after == 403
         assert p.status("/ground/open_list", cookies["xmember"]) == 200
+        # The 403 is from a good read of the new file, not from an unusable one:
+        # the actor now holds staff but not patron-data.
+        _, _, body = http("GET", f"{p.url}{BASE}/-/actor.json", cookie=cookies["xmember"])
+        actor = json.loads(body)["actor"]
+        assert actor["id"] == "xmember"
+        assert "staff" in actor["groups"] and "patron-data" not in actor["groups"]
+        # An unusable file would also give 403 (everyone falls back to staff). Only a good read of the
+        # new file lets xstaff in, because the same new file grants xstaff patron-data.
+        assert p.status("/ground/patrons", cookies["xstaff"]) == 200
     finally:
         p.stop()
 
