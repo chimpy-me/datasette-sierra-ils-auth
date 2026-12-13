@@ -259,6 +259,7 @@ def test_file_removed_is_seen(good):
 
 def test_unchanged_file_is_parsed_once(good):
     r = reader(good)
+    check({})  # load the schema now, so the count below is only parses of the file
     real = json.loads
     with patch.object(groups_file.json, "loads", side_effect=real) as spy:
         r.view()
