@@ -5,7 +5,8 @@ import sqlite3
 import pytest
 
 from datasette_sierra_ils_auth import get_sign_in_log
-from datasette_sierra_ils_auth.sign_in_log import SignInLog
+from datasette_sierra_ils_auth import sign_in_log as sil
+from datasette_sierra_ils_auth.sign_in_log import ScrubIncomplete, SignInLog
 
 from .groups_fixture import make_doc
 from .helpers import make_ds, own_cookie
@@ -57,11 +58,13 @@ def version(path):
         conn.close()
 
 
-def plant_v2(path, wal=False):
+def plant_v2(path, wal=False, mode=None):
     """A v2 database with a log row, a user, a role grant and a password hash. Returns the open connection."""
     conn = sqlite3.connect(path)
     if wal:
-        conn.execute("PRAGMA journal_mode=WAL")
+        mode = "WAL"
+    if mode:
+        conn.execute(f"PRAGMA journal_mode={mode}")
     conn.executescript(V2_SCHEMA)
     conn.execute("INSERT INTO _schema_version VALUES (2)")
     conn.execute("INSERT INTO auth_log (sierra_login, event) VALUES ('xmember', 'login_success')")
@@ -106,7 +109,7 @@ def test_a_v2_database_keeps_its_log_and_loses_the_rest(tmp_path):
     # Control: the planted hash is really in the file, so its absence below means something.
     assert b"scrypt$" in leftover_bytes(path)
     SignInLog(path)
-    assert tables(path) == {"_schema_version", "auth_log"}
+    assert tables(path) == {"_schema_version", "auth_log"} and not (tables(path) & RETIRED)
     assert version(path) == 3
     conn = sqlite3.connect(path)
     assert conn.execute("SELECT sierra_login, event FROM auth_log").fetchall() == [("xmember", "login_success")]
@@ -178,3 +181,89 @@ async def test_signing_in_and_out_writes_the_log(monkeypatch, tmp_path):
     events = [r[0] for r in conn.execute("SELECT event FROM auth_log ORDER BY id")]
     conn.close()
     assert events == ["login_success", "logout"]
+
+
+@pytest.mark.parametrize("mode", ["PERSIST", "TRUNCATE"])
+def test_a_v2_database_with_a_kept_journal_is_scrubbed_too(tmp_path, mode):
+    path = tmp_path / "log.db"
+    conn = plant_v2(path, mode=mode)
+    conn.execute("UPDATE users SET password_hash = 'x'")  # the journal now holds the page with the hash
+    conn.commit()
+    conn.close()
+    journal = tmp_path / "log.db-journal"
+    if mode == "PERSIST":
+        # Control: the hash survives in the kept journal file, so its absence below means something.
+        assert journal.exists() and b"scrypt$" in journal.read_bytes()
+    SignInLog(path)
+    assert version(path) == 3
+    assert b"scrypt$" not in leftover_bytes(path)
+    assert not journal.exists()
+
+
+def test_a_busy_write_ahead_log_stops_the_upgrade_and_the_next_try_finishes_it(tmp_path, monkeypatch):
+    path = tmp_path / "log.db"
+    other = plant_v2(path, wal=True)
+    reader = sqlite3.connect(path, isolation_level=None)
+    reader.execute("BEGIN")
+    reader.execute("SELECT count(*) FROM auth_log").fetchone()  # holds a read mark on the log
+    monkeypatch.setattr(sil, "BUSY_TIMEOUT", 0.1)
+    with pytest.raises(ScrubIncomplete):
+        SignInLog(path)
+    assert b"scrypt$" in leftover_bytes(path)  # the old frames are still there
+    check = sqlite3.connect(path)
+    assert check.execute("SELECT version FROM _schema_version").fetchone()[0] == 2  # not called done
+    check.close()
+    reader.execute("COMMIT")
+    reader.close()
+    SignInLog(path)  # the retry
+    assert version(path) == 3
+    assert b"scrypt$" not in leftover_bytes(path)
+    other.close()
+
+
+def test_hash_bytes_left_on_freed_pages_before_the_upgrade_are_scrubbed(tmp_path):
+    path = tmp_path / "log.db"
+    conn = plant_v2(path)
+    conn.execute("DELETE FROM users")  # without secure_delete: the bytes stay on a freed page or cell
+    conn.commit()
+    conn.close()
+    assert b"scrypt$" in leftover_bytes(path)  # control
+    SignInLog(path)
+    assert b"scrypt$" not in leftover_bytes(path)
+
+
+def test_record_after_the_file_is_deleted_rebuilds_the_log(tmp_path):
+    path = tmp_path / "log.db"
+    log = SignInLog(path)
+    log.record("xmember", "login_success")
+    path.unlink()
+    log.record("xmember", "logout")
+    conn = sqlite3.connect(path)
+    assert conn.execute("SELECT event FROM auth_log").fetchall() == [("logout",)]
+    conn.close()
+
+
+@pytest.mark.asyncio
+async def test_startup_scrubs_a_v2_file_with_no_sign_in(monkeypatch, tmp_path):
+    plant_v2(tmp_path / "auth.db").close()
+    ds = make_ds(monkeypatch, tmp_path)
+    await ds.invoke_startup()
+    assert b"scrypt$" not in leftover_bytes(tmp_path / "auth.db")
+    assert version(tmp_path / "auth.db") == 3
+
+
+@pytest.mark.asyncio
+async def test_startup_with_a_fresh_path_starts(monkeypatch, tmp_path):
+    ds = make_ds(monkeypatch, tmp_path)
+    await ds.invoke_startup()
+    assert tables(tmp_path / "auth.db") == {"_schema_version", "auth_log"}
+
+
+@pytest.mark.asyncio
+async def test_startup_stops_when_the_log_cannot_be_opened(monkeypatch, tmp_path):
+    from datasette.utils import StartupError
+
+    ds = make_ds(monkeypatch, tmp_path)
+    monkeypatch.setenv("SIERRA_AUTH_DB_PATH", str(tmp_path / "no-such-dir" / "auth.db"))
+    with pytest.raises(StartupError, match="SIERRA_AUTH_DB_PATH"):
+        await ds.invoke_startup()

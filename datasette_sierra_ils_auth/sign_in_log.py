@@ -1,12 +1,22 @@
 """The add-on's one SQLite table: a log of sign-in events.
 
 The log decides nothing. Who may do what comes from the staff-groups file.
+
+Opening an old (v1 or v2) database drops the tables that held users, roles and
+password hashes, then makes sure the old bytes are gone from the database file
+and from its write-ahead log or rollback journal, and only then writes version 3.
+A version below 3 means "not finished", so the next start tries again.
+
+What this cannot reach: disk blocks of a journal file that was already deleted
+before the upgrade (the file system may still hold them), and any backup or
+copy of the database taken earlier.
 """
 
 import sqlite3
 from pathlib import Path
 
 SCHEMA_VERSION = 3
+BUSY_TIMEOUT = 5  # seconds to wait for another connection during the upgrade
 
 # Tables the v1 and v2 databases kept besides the log (users, roles, password hashes).
 RETIRED_TABLES = ("role_permissions", "user_roles", "permissions", "roles", "users")
@@ -33,13 +43,18 @@ def _version(conn: sqlite3.Connection) -> int:
     return row[0] if row else 0
 
 
+class ScrubIncomplete(RuntimeError):
+    """The old tables are dropped but their bytes may still be on disk; version 3 was not written."""
+
+
 def _upgrade(path: Path) -> None:
-    """Bring a new, v1 or v2 database to v3, once. A v3 database is left untouched."""
-    conn = sqlite3.connect(path, isolation_level=None)
+    """Bring a new, v1 or v2 database to v3. A v3 database is left untouched. Safe to run again."""
+    conn = sqlite3.connect(path, timeout=BUSY_TIMEOUT, isolation_level=None)
     try:
         if _version(conn) >= SCHEMA_VERSION:
             return
-        # Overwrite freed pages with zeros, so dropped password hashes leave no bytes behind.
+        # Step A: in one transaction, create what is missing and drop the retired tables.
+        # secure_delete overwrites the freed pages with zeros.
         conn.execute("PRAGMA secure_delete=ON")
         conn.execute("BEGIN IMMEDIATE")
         try:
@@ -48,15 +63,29 @@ def _upgrade(path: Path) -> None:
                     conn.execute(statement)
             for table in RETIRED_TABLES:
                 conn.execute(f"DROP TABLE IF EXISTS {table}")
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+        # Step B: make the leftovers go.
+        mode = conn.execute("PRAGMA journal_mode").fetchone()[0].lower()
+        if mode == "wal":
+            # Old frames stay in the -wal file until it is folded in and emptied.
+            busy = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+            if busy:
+                raise ScrubIncomplete("another connection holds the database, so the write-ahead log could not be emptied")
+        # In a rollback mode there is nothing to do: journal_mode is not stored in the file, so this
+        # connection is in delete mode, and its first commit in step A removed any journal file that
+        # another connection left behind (persist or truncate mode), body bytes included.
+        # Step C: only now is the scrub known complete.
+        conn.execute("BEGIN IMMEDIATE")
+        try:
             conn.execute("DELETE FROM _schema_version")
             conn.execute("INSERT INTO _schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
             conn.execute("COMMIT")
         except BaseException:
             conn.execute("ROLLBACK")
             raise
-        if conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal":
-            # Frames in the write-ahead log still hold the old pages until it is folded in and emptied.
-            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     finally:
         conn.close()
 
@@ -69,8 +98,14 @@ class SignInLog:
         _upgrade(self.path)
 
     def record(self, login: str, event: str, details: str | None = None) -> None:
-        if not self.path.exists():  # someone deleted the file; the log starts again
+        try:
+            self._insert(login, event, details)
+        except sqlite3.OperationalError:
+            # The file was deleted under us (connect recreated it empty): build the log again, once.
             _upgrade(self.path)
+            self._insert(login, event, details)
+
+    def _insert(self, login, event, details):
         conn = sqlite3.connect(self.path)
         try:
             conn.execute(

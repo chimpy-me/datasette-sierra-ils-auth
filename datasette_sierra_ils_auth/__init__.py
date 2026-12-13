@@ -4,16 +4,18 @@ Datasette plugin for authenticating staff users against Sierra ILS REST API.
 
 import math
 import os
+import sqlite3
 import time
 from pathlib import Path
 
 from datasette import hookimpl
+from datasette.utils import StartupError
 from itsdangerous import BadSignature
 from sierra_ils_utils import SierraAPI
 
 from . import settings
 from .groups_file import FileState, GroupsFile
-from .sign_in_log import SignInLog
+from .sign_in_log import ScrubIncomplete, SignInLog
 
 PLUGIN_NAME = "datasette-sierra-ils-auth"
 
@@ -54,6 +56,13 @@ def get_sierra_client(datasette) -> SierraAPI | None:
 def startup(datasette):
     """Check the configuration, then initialize the Sierra API client."""
     settings.check_startup(datasette)
+    try:
+        get_sign_in_log(datasette)  # the old tables are scrubbed now, not at the first sign-in
+    except (OSError, sqlite3.Error, ScrubIncomplete) as e:
+        raise StartupError(
+            f"{PLUGIN_NAME}: the sign-in log cannot be opened or cleaned of its old tables ({e}). "
+            "Check that SIERRA_AUTH_DB_PATH names a writable file and that nothing else is using it, then start again."
+        ) from e
 
     base_url = os.environ.get("SIERRA_API_BASE")
     client_key = os.environ.get("SIERRA_CLIENT_KEY")
