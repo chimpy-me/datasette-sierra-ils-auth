@@ -16,7 +16,9 @@ GROUPS_FILE = "staff-groups.json"
 _DEFAULT = object()
 
 
-def make_ds(monkeypatch, tmp_path, doc=_DEFAULT, *, settings=None, config=None, files=None, **plugin_config):
+def make_ds(
+    monkeypatch, tmp_path, doc=_DEFAULT, *, settings=None, config=None, files=None, crossdb=False, **plugin_config
+):
     """A Datasette on a fresh auth DB; call `await ds.invoke_startup()` after.
 
     The groups file is `tmp_path/staff-groups.json`, written from `doc` (default
@@ -39,7 +41,11 @@ def make_ds(monkeypatch, tmp_path, doc=_DEFAULT, *, settings=None, config=None, 
     plugin = {k: v for k, v in plugin.items() if v is not None}
     full = {**(config or {}), "plugins": {"datasette-sierra-ils-auth": plugin}}
     return Datasette(
-        files or [], memory=True, config=full, settings={"allow_signed_tokens": False, **(settings or {})}
+        files or [],
+        memory=True,
+        crossdb=crossdb,
+        config=full,
+        settings={"allow_signed_tokens": False, **(settings or {})},
     )
 
 

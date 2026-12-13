@@ -99,3 +99,14 @@ def test_a_missing_file_does_not_stop_startup(monkeypatch, tmp_path):
     ds = make_ds(monkeypatch, tmp_path, doc=None)
     start(ds)
     assert not (tmp_path / "staff-groups.json").exists()
+
+
+def test_cross_database_queries_beside_a_gated_table_stop_startup(monkeypatch, tmp_path):
+    config = {"allow_sql": False, "databases": {"lake": {"allow_sql": False, "tables": GATED}}}
+    message = refused(make_ds(monkeypatch, tmp_path, config=config, crossdb=True))
+    assert "crossdb" in message
+
+
+def test_cross_database_queries_with_no_gated_table_start(monkeypatch, tmp_path):
+    config = {"databases": {"lake": {"tables": {"open_list": {}}}}}
+    start(make_ds(monkeypatch, tmp_path, config=config, crossdb=True))

@@ -93,10 +93,24 @@ def check_sql_is_off_beside_gated_tables(datasette) -> None:
         )
 
 
+def check_no_cross_database_queries_beside_gated_tables(datasette) -> None:
+    """Cross-database queries must be off when any table is gated.
+
+    With crossdb on, every database is attached to _memory, and free-form SQL
+    there reads a gated table whatever allow_sql says on that table's database.
+    """
+    if not datasette.crossdb:
+        return
+    databases = (datasette.config or {}).get("databases")
+    if isinstance(databases, dict) and any(isinstance(d, dict) and _has_gated_table(d) for d in databases.values()):
+        raise _fail("a table has an allow block, so cross-database queries must be off; remove --crossdb.")
+
+
 def check_startup(datasette) -> Settings:
     """Every startup guard, in order. Returns the checked settings."""
     loaded = load(datasette)
     if datasette.setting("allow_signed_tokens") is not False:
         raise _fail("turn the Datasette setting allow_signed_tokens off (--setting allow_signed_tokens off).")
     check_sql_is_off_beside_gated_tables(datasette)
+    check_no_cross_database_queries_beside_gated_tables(datasette)
     return loaded
