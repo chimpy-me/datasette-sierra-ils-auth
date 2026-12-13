@@ -48,6 +48,16 @@ async def test_unusable_file_keeps_a_signed_in_person_at_staff(monkeypatch, tmp_
     assert await actor_for(ds) is None  # still nobody without a cookie
 
 
+async def test_a_deeply_nested_file_is_unusable_not_a_crash(monkeypatch, tmp_path):
+    ds = await started(monkeypatch, tmp_path)
+    cookie = own_cookie(ds, "xstaff")
+    assert (await actor_for(ds, cookie))["groups"] == ["staff"]  # twin: the good file
+    (tmp_path / "staff-groups.json").write_text("[" * 100_000)
+    assert (await actor_for(ds, cookie))["groups"] == ["staff"]  # unusable: kept at staff, no 500
+    page = await ds.client.get("/-/sierra-auth/login")
+    assert page.status_code == 200 and "Sign-in is closed" in page.text
+
+
 async def test_stale_file_gives_staff_only(monkeypatch, tmp_path):
     ds = await started(monkeypatch, tmp_path)
     write_doc(tmp_path / "staff-groups.json", make_doc(), checked_at=datetime.now(timezone.utc) - timedelta(days=4))

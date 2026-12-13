@@ -238,11 +238,14 @@ async def test_superuser_lapses_when_the_groups_file_is_stale_or_unusable(monkey
         {**superusers_doc(), "superusers": [{"system": "sierra", "name": "xsuper", "reason": ""}]},
         {**superusers_doc(), "superusers": [{"system": "sierra", "name": "xsuper", "reason": "   "}]},
         {**superusers_doc(), "superusers": {"xsuper": {"system": "sierra", "reason": "looks after the software"}}},
+        "deeply nested",
     ],
-    ids=["missing", "not-json", "wrong-contract", "version-2", "no-reason", "empty-reason", "blank-reason", "dict"],
+    ids=["missing", "not-json", "wrong-contract", "version-2", "no-reason", "empty-reason", "blank-reason", "dict",
+         "deeply-nested"],
 )
 async def test_a_bad_superusers_file_makes_nobody_superuser(monkeypatch, tmp_path, bad):
-    ds = await started(monkeypatch, tmp_path, None if bad == "missing" else ("{not json" if bad == "not JSON" else bad))
+    text = {"not JSON": "{not json", "deeply nested": "[" * 100_000}
+    ds = await started(monkeypatch, tmp_path, None if bad == "missing" else text.get(bad, bad) if isinstance(bad, str) else bad)
     assert await actor_for(ds, "xsuper") == {"id": "xsuper", "display_name": "xsuper", "groups": ["staff"]}
     for page in MAINTENANCE_PAGES:
         assert (await get(ds, page, "xsuper")).status_code == 403, page
@@ -251,6 +254,23 @@ async def test_a_bad_superusers_file_makes_nobody_superuser(monkeypatch, tmp_pat
     write_superusers(tmp_path, superusers_doc("xsuper", "xadmin") | {"note": "unknown fields are fine"})
     assert await is_superuser_now(ds, "xsuper")
     assert (await get(ds, "/-/permissions", "xsuper")).status_code == 200
+
+
+async def test_a_superusers_check_that_runs_out_of_stack_makes_nobody_superuser(monkeypatch, tmp_path):
+    """A RecursionError while checking (not only while decoding) makes nobody a superuser, not a 500."""
+    from datasette_sierra_ils_auth import superusers
+
+    ds = await started(monkeypatch, tmp_path, superusers_doc("xsuper"))
+    assert await is_superuser_now(ds, "xsuper")  # twin: the same file, checked normally
+
+    class TooDeep:
+        def is_valid(self, doc):
+            raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr(superusers, "_validator", lambda: TooDeep())
+    write_superusers(tmp_path, superusers_doc("xsuper", "xadmin"))  # a change, so the file is read again
+    assert (await get(ds, "/-/permissions", "xsuper")).status_code == 403
+    assert "roles" not in await actor_for(ds, "xsuper")
 
 
 async def test_other_case_is_not_superuser(monkeypatch, tmp_path):

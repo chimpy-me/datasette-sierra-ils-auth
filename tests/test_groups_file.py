@@ -135,6 +135,10 @@ def _directory(p):
     p.mkdir()
 
 
+def _deeply_nested(p):
+    p.write_text("[" * 100_000)  # json.loads raises RecursionError, not ValueError
+
+
 def _prod(p):
     write_doc(p, make_doc(environment="prod"), checked_at=NOW)
 
@@ -162,7 +166,7 @@ def _duplicate_identity(p):
 
 
 BREAKS = [
-    _missing, _empty, _not_json, _list, _not_utf8, _directory, _prod,
+    _missing, _empty, _not_json, _list, _not_utf8, _directory, _deeply_nested, _prod,
     _bad_contract_hash, _bad_content_hash, _undeclared_group, _duplicate_identity,
 ]
 
@@ -181,6 +185,18 @@ def test_reason_never_names_a_login(path, break_it):
     reason = reader(path).view().reason
     assert reason
     assert not any(login in reason for login in LOGINS)
+
+
+def test_a_check_that_runs_out_of_stack_is_unusable(good, monkeypatch):
+    """A RecursionError while checking (not only while decoding) makes the file unusable, not a crash."""
+    assert reader(good).view().state is FileState.GOOD  # twin: the same file, checked normally
+
+    def too_deep(doc):
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr(groups_file, "check", too_deep)
+    view = reader(good).view()
+    assert view.state is FileState.UNUSABLE and view.groups_for("sierra", "xmember") is None
 
 
 def test_unusable_has_a_good_twin(good):

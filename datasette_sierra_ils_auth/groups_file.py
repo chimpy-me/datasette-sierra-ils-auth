@@ -216,9 +216,14 @@ def _parse(raw: bytes, environment: str) -> _Parsed:
         doc = json.loads(raw.decode("utf-8"))
     except ValueError:  # includes UnicodeDecodeError and JSONDecodeError
         return _unusable("not readable JSON")
+    except RecursionError:  # nested too deep to decode
+        return _unusable("nested too deeply to read")
     if not isinstance(doc, dict):
         return _unusable("not a JSON object")
-    violations = check(doc)
+    try:
+        violations = check(doc)
+    except RecursionError:  # nested too deep to check
+        return _unusable("nested too deeply to check")
     if violations:
         return _unusable(f"fails the contract ({len(violations)} violations)")
     if doc["environment"] != environment:

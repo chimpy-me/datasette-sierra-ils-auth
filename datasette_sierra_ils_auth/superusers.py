@@ -38,9 +38,9 @@ def _parse(raw: bytes) -> frozenset[tuple[str, str]]:
     """The listed (system, name) pairs, trimmed; empty when the file is not valid."""
     try:
         doc = json.loads(raw.decode("utf-8"))
-    except ValueError:  # includes UnicodeDecodeError and JSONDecodeError
-        return frozenset()
-    if not _validator().is_valid(doc):
+        if not _validator().is_valid(doc):
+            return frozenset()
+    except (ValueError, RecursionError):  # ValueError includes UnicodeDecodeError and JSONDecodeError
         return frozenset()
     return frozenset((e["system"].strip(), e["name"].strip()) for e in doc["superusers"])
 
