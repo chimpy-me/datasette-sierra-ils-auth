@@ -287,3 +287,76 @@ async def test_startup_stops_when_the_log_cannot_be_opened(monkeypatch, tmp_path
     monkeypatch.setenv("SIERRA_AUTH_DB_PATH", str(tmp_path / "no-such-dir" / "auth.db"))
     with pytest.raises(StartupError, match="SIERRA_AUTH_DB_PATH"):
         await ds.invoke_startup()
+
+
+# D1: only a file that says it is a v1 or v2 sign-in log loses its user and role tables.
+
+
+def plant_product(path):
+    """A made-up product database that happens to have tables named users and roles, and no version row."""
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)")
+    conn.execute("INSERT INTO users VALUES (1, 'made-up reader')")
+    conn.execute("CREATE TABLE roles (id INTEGER PRIMARY KEY, name TEXT)")
+    conn.execute("CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT)")
+    conn.commit()
+    conn.close()
+
+
+@pytest.mark.parametrize("version_table", ["none", "empty"])
+def test_a_file_with_old_table_names_and_no_version_is_left_alone(tmp_path, version_table):
+    path = tmp_path / "product.db"
+    plant_product(path)
+    if version_table == "empty":
+        conn = sqlite3.connect(path)
+        conn.execute("CREATE TABLE _schema_version (version INTEGER PRIMARY KEY)")
+        conn.commit()
+        conn.close()
+    before = path.read_bytes()
+    with pytest.raises(sil.NotASignInLog) as e:
+        SignInLog(path)
+    assert str(path) in str(e.value)
+    assert path.read_bytes() == before  # nothing changed
+    assert {"users", "roles", "books"} <= tables(path)
+
+
+@pytest.mark.parametrize("old", [1, 2])
+def test_a_v1_or_v2_file_is_upgraded(tmp_path, old):
+    """The twin: the same retired tables, in a file whose version row says 1 or 2, are dropped."""
+    path = tmp_path / "log.db"
+    conn = plant_v2(path)
+    conn.execute("UPDATE _schema_version SET version = ?", (old,))
+    conn.commit()
+    conn.close()
+    SignInLog(path)
+    assert tables(path) == {"_schema_version", "auth_log"}
+    assert version(path) == 3
+
+
+def test_a_file_with_no_old_tables_and_no_version_gets_the_log(tmp_path):
+    path = tmp_path / "log.db"
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE notes (id INTEGER PRIMARY KEY)")
+    conn.commit()
+    conn.close()
+    SignInLog(path)
+    assert tables(path) == {"_schema_version", "auth_log", "notes"}
+
+
+@pytest.mark.asyncio
+async def test_startup_stops_on_a_file_that_is_not_a_sign_in_log(monkeypatch, tmp_path):
+    from datasette.utils import StartupError
+
+    path = tmp_path / "product.db"
+    plant_product(path)
+    before = path.read_bytes()
+    ds = make_ds(monkeypatch, tmp_path)
+    monkeypatch.setenv("SIERRA_AUTH_DB_PATH", str(path))
+    with pytest.raises(StartupError) as e:
+        await ds.invoke_startup()
+    assert str(path) in str(e.value) and "SIERRA_AUTH_DB_PATH" in str(e.value)
+    assert path.read_bytes() == before
+    # Twin: the same product, the log at its own path, starts.
+    twin = make_ds(monkeypatch, tmp_path)  # SIERRA_AUTH_DB_PATH back at auth.db
+    await twin.invoke_startup()
+    assert path.read_bytes() == before

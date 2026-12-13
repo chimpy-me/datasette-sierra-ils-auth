@@ -48,12 +48,34 @@ class ScrubIncomplete(RuntimeError):
     """The old tables are dropped but their bytes may still be on disk; version 3 was not written."""
 
 
+class NotASignInLog(RuntimeError):
+    """The file has tables named like the retired ones but no v1 or v2 version row; nothing was changed."""
+
+
+def _retired_present(conn: sqlite3.Connection) -> list[str]:
+    names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    return sorted(names & set(RETIRED_TABLES))
+
+
 def _upgrade(path: Path) -> None:
-    """Bring a new, v1 or v2 database to v3. A v3 database is left untouched. Safe to run again."""
+    """Bring a new, v1 or v2 database to v3. A v3 database is left untouched. Safe to run again.
+
+    The retired tables are dropped only from a file whose version row says 1 or 2.
+    A file with any of those table names and no such row may belong to something
+    else: NotASignInLog, and the file is not changed.
+    """
     conn = sqlite3.connect(path, timeout=BUSY_TIMEOUT, isolation_level=None)
     try:
-        if _version(conn) >= SCHEMA_VERSION:
+        version = _version(conn)
+        if version >= SCHEMA_VERSION:
             return
+        if version not in (1, 2):
+            found = _retired_present(conn)
+            if found:
+                raise NotASignInLog(
+                    f"{path} has tables named {', '.join(found)} but no sign-in log version row, "
+                    "so it may be another program's database; it was not changed"
+                )
         # Step A: in one transaction, create what is missing and drop the retired tables.
         # secure_delete overwrites the freed pages with zeros.
         conn.execute("PRAGMA secure_delete=ON")

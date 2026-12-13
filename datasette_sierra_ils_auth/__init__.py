@@ -15,7 +15,7 @@ from sierra_ils_utils import SierraAPI
 
 from . import settings
 from .groups_file import FileState, GroupsFile
-from .sign_in_log import ScrubIncomplete, SignInLog
+from .sign_in_log import NotASignInLog, ScrubIncomplete, SignInLog
 from .superusers import SUPERUSER_ACTIONS, is_superuser
 
 PLUGIN_NAME = "datasette-sierra-ils-auth"
@@ -62,6 +62,11 @@ def startup(datasette):
         await settings.check_startup(datasette, COOKIE_MAX_AGE)
         try:
             get_sign_in_log(datasette)  # the old tables are scrubbed now, not at the first sign-in
+        except NotASignInLog as e:
+            raise StartupError(
+                f"{PLUGIN_NAME}: SIERRA_AUTH_DB_PATH names a file that is not a sign-in log: {e}. "
+                "Point SIERRA_AUTH_DB_PATH at the sign-in log's own file."
+            ) from e
         except (OSError, sqlite3.Error, ScrubIncomplete) as e:
             raise StartupError(
                 f"{PLUGIN_NAME}: the sign-in log cannot be opened or cleaned of its old tables ({e}). "
