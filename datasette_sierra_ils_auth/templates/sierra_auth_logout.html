@@ -5,7 +5,12 @@
 {% block content %}
 <h1>Log out</h1>
 
+{% if actor %}
 <p>You are signed in as <strong>{{ display_actor(actor) }}</strong>.</p>
+{% else %}
+<p>You are not signed in right now, but this browser still holds an earlier sign-in that could work again later.
+Log out to remove it.</p>
+{% endif %}
 
 <form class="core" method="post">
     <p>

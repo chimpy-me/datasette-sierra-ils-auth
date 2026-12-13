@@ -30,7 +30,9 @@ Datasette version. (The 0.3 releases are for older Datasette; see "Moving from
 - A few people on each host can be named `superuser`. That opens two maintenance
   pages and nothing else.
 - A person signs out at `/-/sierra-auth/logout`, with a button. Opening the address
-  alone signs nobody out, so another site cannot do it for them.
+  alone signs nobody out, so another site cannot do it for them. Somebody who is not
+  signed in but whose browser still holds an earlier sign-in (they left the staff
+  list, say) sees the button too, so they can remove it.
 - Every sign-in event is written to a small log database.
 
 Datasette's own cookie plugin is switched off by this add-on. So `ds_actor`
@@ -39,7 +41,8 @@ only way in, unless another installed plugin signs people in itself.
 
 If the product is started with `--root`, this add-on signs nobody in and the
 sign-in page says it is closed. Starting again without `--root` opens it; a cookie
-from before still works then, until it runs out. If another plugin signs somebody
+from before still works then, until it runs out, if `DATASETTE_SECRET` is set and
+has not changed (see "Configuration and secrets"). If another plugin signs somebody
 in as `root` while `--root` is on, Datasette gives that person every permission.
 
 ## Install
@@ -58,8 +61,9 @@ or, with pip:
 pip install --pre datasette-sierra-ils-auth
 ```
 
-Without the version number or `--pre`, either command installs the latest 0.3
-release, which is for older Datasette.
+`--pre` is for pip only; `datasette install` does not have it. Without the version
+number (or `--pre`, with pip), you get the latest 0.3 release, which is for older
+Datasette.
 
 ## How to set a product up
 
@@ -149,6 +153,10 @@ you may expect:
 
 So put no literal secret in a product's configuration. Use environment variables.
 
+Set `DATASETTE_SECRET` to one long random value and keep it. It signs the session
+cookie. Without it Datasette makes up a new one at each start, so every restart
+signs everyone out. Anyone who has it can make a cookie for any login.
+
 ## The settings
 
 These go under `plugins: datasette-sierra-ils-auth:`.
@@ -170,6 +178,7 @@ Two 0.3 settings are retired and stop startup if set; see "Moving from 0.3".
 | `SIERRA_API_BASE` | Yes | Sierra API base URL, for example `https://your-library.example/iii/sierra-api/v6`. |
 | `SIERRA_CLIENT_KEY` | Yes | Sierra API client key. |
 | `SIERRA_CLIENT_SECRET` | Yes | Sierra API client secret. |
+| `DATASETTE_SECRET` | No, but set it | Datasette's own signing secret. See "Configuration and secrets". |
 | `SIERRA_AUTH_DB_PATH` | No | Path to the sign-in log database. Default `./sierra_auth.db`. It must be the log's own file, never a database Datasette serves. |
 | `SIERRA_AUTH_COOKIE_NAME` | No | Session cookie name. Default `ds_sierra_auth`. |
 | `SIERRA_AUTH_COOKIE_MAX_AGE` | No | Cookie life in seconds, a whole number from 1 to `86400` (24 hours, the default). |
@@ -358,6 +367,7 @@ Read this before the first 1.0 start.
 - `GET /-/sierra-auth/logout` now shows a button. A link to it still works, but a
   script that signed out by opening it must send a POST.
 - The actor's name is under `display`, the key Datasette looks for, not `display_name`.
+  Change any stored query that uses `:_actor_display_name`, and any `allow` block on `display_name`.
 - Retired pages: the admin pages for users and roles. Who may do what now comes
   from the staff-groups file.
 - New required settings: `groups_path` and `environment`.
@@ -400,6 +410,8 @@ made up.
 - A superusers file and the `superuser` role for two maintenance pages.
 - Eleven startup guards.
 - Signing out takes a button press (a POST), not just opening the address.
+- Only a submitted sign-in form counts towards the attempt cap. Before, another
+  site's HEAD or OPTIONS requests could use up a visitor's attempts.
 - The sign-in log database is upgraded to version 3 at startup.
 
 ### 0.3.1 and earlier

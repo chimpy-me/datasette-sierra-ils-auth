@@ -79,7 +79,7 @@ async def login(datasette, request):
     The file is asked after Sierra so the page never tells a stranger who is on the list.
     """
     groups_file = get_groups_file(datasette)
-    if request.method == "GET":
+    if request.method != "POST":  # Datasette lets another site send HEAD and OPTIONS: never count those as attempts
         closed = _closed(datasette, groups_file.view())
         return await _page(datasette, request, closed[0] if closed else None)
 
@@ -178,12 +178,14 @@ async def logout(datasette, request):
     A plain GET would let any other site sign a person out. Datasette refuses a cross-site POST.
     """
     if request.method != "POST":
-        if not request.actor:
+        # A cookie can be nobody for now (root mode, off the staff list) and work again later: let it be cleared.
+        if not request.actor and COOKIE_NAME not in request.cookies:
             return Response.redirect(datasette.urls.path("/"))
         return Response.html(await datasette.render_template("sierra_auth_logout.html", request=request))
 
     response = Response.redirect(datasette.urls.path("/"))
-    response.set_cookie(COOKIE_NAME, "", expires=0, max_age=0)  # as Datasette clears its own
+    # The same attributes as sign-in: a browser ignores this for a `__Host-` or `__Secure-` name unless it is Secure.
+    response.set_cookie(COOKIE_NAME, "", expires=0, max_age=0, httponly=True, secure=True, samesite="lax")
 
     # Log the logout if we can identify the user
     cookie = request.cookies.get(COOKIE_NAME)

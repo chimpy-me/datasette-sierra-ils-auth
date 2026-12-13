@@ -2,9 +2,10 @@
 
 import pytest
 
-from datasette_sierra_ils_auth import COOKIE_NAME, COOKIE_NAMESPACE
+from datasette_sierra_ils_auth import COOKIE_NAME, COOKIE_NAMESPACE, views
 
-from .helpers import SIERRA_PW, FakeSierra, install_sierra, make_ds, own_cookie
+from .groups_fixture import make_doc
+from .helpers import SIERRA_PW, FakeSierra, hrefs, install_sierra, make_ds, own_cookie, post_login
 
 
 @pytest.fixture
@@ -129,3 +130,92 @@ async def test_another_site_cannot_post_a_logout(ds, headers):
     assert refused.status_code == 403 and not clears_cookie(refused)
     same = await ds.client.post(LOGOUT, cookies=cookies, headers={"Sec-Fetch-Site": "same-origin"}, follow_redirects=False)
     assert same.status_code == 302 and clears_cookie(same)
+
+
+def cookie_header(response, name=COOKIE_NAME):
+    return next((v for v in response.headers.get_list("set-cookie") if v.startswith(f"{name}=")), None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["HEAD", "OPTIONS"])
+async def test_only_a_post_is_a_sign_in_attempt(ds, method):
+    """Datasette lets another site's HEAD and OPTIONS through, so they must not count towards the lockout."""
+    await ds.invoke_startup()
+    install_sierra(ds)
+    for _ in range(6):
+        r = await ds.client.request(method, "/-/sierra-auth/login", headers={"Sec-Fetch-Site": "cross-site"})
+        assert r.status_code == 200
+    assert (await post_login(ds, "xmember", SIERRA_PW)).status_code == 302
+    # Twin: the lockout itself works, so the sign-in above could have been refused.
+    for _ in range(5):
+        assert (await post_login(ds, "", "")).status_code == 400
+    assert (await post_login(ds, "xmember", SIERRA_PW)).status_code == 429
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["GET", "HEAD", "OPTIONS", "PUT", "DELETE", "PATCH"])
+async def test_only_a_post_signs_out(ds, method):
+    await ds.invoke_startup()
+    r = await ds.client.request(method, LOGOUT, cookies=own_cookie(ds, "xmember"), follow_redirects=False)
+    assert cookie_header(r) is None
+    assert cookie_header(await ds.client.post(LOGOUT, cookies=own_cookie(ds, "xmember"), follow_redirects=False))
+
+
+@pytest.mark.asyncio
+async def test_sign_out_clears_the_same_cookie_sign_in_set(monkeypatch, tmp_path):
+    """Same name, path and Secure: a browser ignores a clearing cookie named `__Host-...` that is not Secure."""
+    monkeypatch.setattr(views, "COOKIE_NAME", "__Host-staff")
+    ds = make_ds(monkeypatch, tmp_path, settings={"base_url": "/practice/"})
+    await ds.invoke_startup()
+    install_sierra(ds)
+    made = cookie_header(await post_login(ds, "xmember", SIERRA_PW), "__Host-staff")
+    cleared = cookie_header(await ds.client.post(LOGOUT, follow_redirects=False), "__Host-staff")
+    attributes = lambda header: {p.strip() for p in header.split(";")[1:]} & {"Path=/", "Secure", "HttpOnly", "SameSite=lax"}
+    assert attributes(made) == attributes(cleared) == {"Path=/", "Secure", "HttpOnly", "SameSite=lax"}
+    assert "Max-Age=0" in cleared
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("why", ["root mode", "not in the file"])
+async def test_a_person_who_is_nobody_for_now_can_still_clear_their_cookie(ds, why):
+    """Otherwise the session comes back, perhaps to someone else at a shared computer, when the cause goes away."""
+    await ds.invoke_startup()
+    cookies = own_cookie(ds, "xghost" if why == "not in the file" else "xmember")
+    ds.root_enabled = why == "root mode"
+    home = await ds.client.get("/", cookies=cookies)
+    assert LOGOUT in hrefs(home.text) and "/-/sierra-auth/login" in hrefs(home.text)
+    page = await ds.client.get(LOGOUT, cookies=cookies, follow_redirects=False)
+    assert page.status_code == 200
+    assert "not signed in" in page.text and '<form class="core" method="post">' in page.text
+    assert clears_cookie(await ds.client.post(LOGOUT, cookies=cookies, follow_redirects=False))
+    # With no cookie there is nothing to clear, and the menu offers only Log in.
+    assert LOGOUT not in hrefs((await ds.client.get("/")).text)
+
+
+@pytest.mark.asyncio
+async def test_a_leftover_ds_actor_cookie_adds_no_second_log_out(ds):
+    """The --root link sets one. Datasette's own Log out would clear only that and leave the person signed in."""
+    await ds.invoke_startup()
+    page = (await ds.client.get("/", cookies={**own_cookie(ds, "xmember"), "ds_actor": "left-over"})).text
+    assert LOGOUT in hrefs(page)
+    assert 'action="/-/logout"' not in page
+
+
+@pytest.mark.asyncio
+async def test_the_logout_page_escapes_the_login(monkeypatch, tmp_path):
+    doc = make_doc()
+    next(p for p in doc["principals"] if p["identities"][0]["name"] == "xmember")["identities"][0]["name"] = "x<i>m"
+    ds = make_ds(monkeypatch, tmp_path, doc)
+    await ds.invoke_startup()
+    page = await ds.client.get(LOGOUT, cookies=own_cookie(ds, "x<i>m"))
+    assert "x&lt;i&gt;m" in page.text and "x<i>m" not in page.text
+
+
+@pytest.mark.asyncio
+async def test_the_login_form_is_labelled_for_browsers_and_screen_readers(ds):
+    await ds.invoke_startup()
+    page = (await ds.client.get("/-/sierra-auth/login")).text
+    assert '<form class="core" method="post">' in page and ".core input[type=password]" in page
+    assert 'autocomplete="current-password"' in page
+    assert 'role="alert"' not in page
+    assert 'role="alert"' in (await post_login(ds, "", "")).text
