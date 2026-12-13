@@ -9,7 +9,7 @@ import pytest
 from datasette_sierra_ils_auth import COOKIE_MAX_AGE, COOKIE_NAME, COOKIE_NAMESPACE
 
 from .groups_fixture import make_doc, write_doc
-from .helpers import make_ds, own_cookie
+from .helpers import LEAVE_OUT, install_sierra, make_ds, own_cookie, sign_in
 
 pytestmark = pytest.mark.asyncio
 
@@ -58,6 +58,50 @@ async def test_a_deeply_nested_file_is_unusable_not_a_crash(monkeypatch, tmp_pat
     assert page.status_code == 200 and "Sign-in is closed" in page.text
 
 
+# C1: in the UNUSABLE state a person keeps `staff` only if they held it when they signed in.
+
+
+@pytest.mark.parametrize("staff", [False, LEAVE_OUT, "yes", 1], ids=["false", "absent", "text", "one"])
+async def test_unusable_file_gives_no_groups_without_the_staff_flag(monkeypatch, tmp_path, staff):
+    ds = await started(monkeypatch, tmp_path, doc=None)
+    assert await actor_for(ds, own_cookie(ds, "xmember", staff=staff)) == {
+        "id": "xmember", "display_name": "xmember", "groups": []}
+    # Twin, same set-up: the flag true keeps staff.
+    assert (await actor_for(ds, own_cookie(ds, "xmember", staff=True)))["groups"] == ["staff"]
+
+
+async def test_a_login_listed_without_staff_does_not_gain_it_when_the_file_breaks(monkeypatch, tmp_path):
+    doc = make_doc()
+    doc["principals"][0]["groups"] = doc["principals"][0]["groups"][1:]  # xmember: patron-data, no staff
+    ds = await started(monkeypatch, tmp_path, doc=doc)
+    install_sierra(ds)
+    member, member_cookie = await sign_in(ds, "xmember")
+    staff, staff_cookie = await sign_in(ds, "xstaff")
+    assert (member["groups"], staff["groups"]) == (["patron-data"], ["staff"])
+    (tmp_path / "staff-groups.json").unlink()
+    assert (await actor_for(ds, {COOKIE_NAME: member_cookie}))["groups"] == []
+    assert (await actor_for(ds, {COOKIE_NAME: staff_cookie}))["groups"] == ["staff"]  # twin
+
+
+# C2: a cookie made for another identity system is nobody.
+
+
+@pytest.mark.parametrize("file", ["good", "missing"])
+async def test_a_cookie_from_a_product_with_another_system_is_nobody(monkeypatch, tmp_path, file):
+    ds = await started(monkeypatch, tmp_path, doc=make_doc() if file == "good" else None)
+    assert await actor_for(ds, own_cookie(ds, "xmember", system="koha")) is None
+    assert await actor_for(ds, own_cookie(ds, "xmember", system=LEAVE_OUT)) is None
+    assert await actor_for(ds, own_cookie(ds, "xmember", system="sierra")) is not None  # twin
+
+
+async def test_a_product_with_another_system_takes_its_own_cookies_only(monkeypatch, tmp_path):
+    doc = make_doc()
+    doc["principals"][2]["identities"] = [{"system": "koha", "name": "xstaff"}]
+    ds = await started(monkeypatch, tmp_path, doc=doc, system="koha")
+    assert await actor_for(ds, own_cookie(ds, "xstaff", system="sierra")) is None
+    assert (await actor_for(ds, own_cookie(ds, "xstaff", system="koha")))["groups"] == ["staff"]  # twin
+
+
 async def test_stale_file_gives_staff_only(monkeypatch, tmp_path):
     ds = await started(monkeypatch, tmp_path)
     write_doc(tmp_path / "staff-groups.json", make_doc(), checked_at=datetime.now(timezone.utc) - timedelta(days=4))
@@ -94,7 +138,7 @@ async def test_a_cookie_from_the_other_environment_is_nobody(monkeypatch, tmp_pa
 
 async def test_a_cookie_with_no_environment_is_nobody(monkeypatch, tmp_path):
     ds = await started(monkeypatch, tmp_path)
-    bare = {COOKIE_NAME: ds.sign({"id": "xmember", "ts": time.time()}, COOKIE_NAMESPACE)}
+    bare = {COOKIE_NAME: ds.sign({"id": "xmember", "ts": time.time(), "system": "sierra", "staff": True}, COOKIE_NAMESPACE)}
     assert await actor_for(ds, bare) is None
     assert await actor_for(ds, own_cookie(ds, "xmember")) is not None
 
@@ -126,6 +170,11 @@ async def test_a_session_from_the_future_is_nobody(monkeypatch, tmp_path):
         {"id": "", "ts": "now", "env": "dev"},
         {"id": "xmember", "ts": "now", "env": None},
         {"id": "xmember", "ts": float("nan"), "env": "dev"},
+        {"id": "xmember", "ts": 10**400, "env": "dev", "system": "sierra", "staff": True},
+        {"id": "xmember", "ts": -(10**400), "env": "dev", "system": "sierra", "staff": True},
+        {"id": "xmember", "ts": "now", "env": "dev", "staff": True},
+        {"id": "xmember", "ts": "now", "env": "dev", "system": "SIERRA", "staff": True},
+        {"id": "xmember", "ts": "now", "env": "dev", "system": None, "staff": True},
     ],
 )
 async def test_odd_cookie_contents_are_nobody(monkeypatch, tmp_path, payload):
@@ -135,7 +184,7 @@ async def test_odd_cookie_contents_are_nobody(monkeypatch, tmp_path, payload):
     r = await ds.client.get("/-/actor.json", cookies={COOKIE_NAME: ds.sign(payload, COOKIE_NAMESPACE)})
     assert r.status_code == 200
     assert r.json()["actor"] is None
-    good = {"id": "xmember", "ts": time.time(), "env": "dev"}
+    good = {"id": "xmember", "ts": time.time(), "env": "dev", "system": "sierra", "staff": True}
     assert await actor_for(ds, {COOKIE_NAME: ds.sign(good, COOKIE_NAMESPACE)}) is not None
 
 

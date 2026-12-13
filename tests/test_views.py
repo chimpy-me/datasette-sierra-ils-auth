@@ -76,8 +76,8 @@ async def test_login_success_sets_cookie(ds):
     assert response.status_code == 302  # Redirect after login
     cookie = next(c.value for c in response.cookies.jar if c.name == COOKIE_NAME)
     payload = ds.unsign(cookie, COOKIE_NAMESPACE)
-    assert set(payload) == {"id", "ts", "env"}
-    assert (payload["id"], payload["env"]) == ("xmember", "dev")
+    assert set(payload) == {"id", "ts", "env", "system", "staff"}
+    assert (payload["id"], payload["env"], payload["system"], payload["staff"]) == ("xmember", "dev", "sierra", True)
     actor = (await ds.client.get("/-/actor.json", cookies={COOKIE_NAME: cookie})).json()["actor"]
     assert actor["groups"] == ["patron-data", "staff"]
 

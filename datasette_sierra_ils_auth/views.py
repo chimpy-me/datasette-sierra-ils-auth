@@ -142,7 +142,14 @@ async def login(datasette, request):
     response.set_cookie(
         COOKIE_NAME,
         datasette.sign(
-            {"id": sierra_login, "ts": time.time(), "env": s.environment},
+            # staff: whether the person holds it now; kept only by them while the file is unusable.
+            {
+                "id": sierra_login,
+                "ts": time.time(),
+                "env": s.environment,
+                "system": s.system,
+                "staff": "staff" in groups,
+            },
             COOKIE_NAMESPACE,
         ),
         max_age=COOKIE_MAX_AGE,

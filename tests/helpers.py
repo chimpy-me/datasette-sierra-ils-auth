@@ -74,9 +74,23 @@ def make_lake(path, view=False):
     return path
 
 
-def own_cookie(ds, name, ts=None, env=None) -> dict:
-    """The add-on's own session cookie for `name`, signed as a test needs it."""
-    payload = {"id": name, "ts": time.time() if ts is None else ts, "env": "dev" if env is None else env}
+LEAVE_OUT = object()
+
+
+def own_cookie(ds, name, ts=None, env=None, *, staff=True, system="sierra") -> dict:
+    """The add-on's own session cookie for `name`, signed as a test needs it.
+
+    By default it is what signing in gives a person the file lists with `staff`,
+    on the product with system "sierra". Pass LEAVE_OUT to leave a field out.
+    """
+    payload = {
+        "id": name,
+        "ts": time.time() if ts is None else ts,
+        "env": "dev" if env is None else env,
+        "system": system,
+        "staff": staff,
+    }
+    payload = {k: v for k, v in payload.items() if v is not LEAVE_OUT}
     return {COOKIE_NAME: ds.sign(payload, COOKIE_NAMESPACE)}
 
 

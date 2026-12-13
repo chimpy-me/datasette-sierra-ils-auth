@@ -85,28 +85,41 @@ def startup(datasette):
     return inner
 
 
-def _session_name(payload, environment: str) -> str | None:
-    """The login a session cookie's payload names, or None if it names nobody."""
+def _session(payload, environment: str, system: str) -> tuple[str, bool] | None:
+    """(login, held staff at sign-in) from a session cookie's payload, or None if it names nobody.
+
+    The cookie must be for this product's environment and identity system: the
+    same name in another system is a different person.
+    """
     if not isinstance(payload, dict):
         return None
     name, ts, env = payload.get("id"), payload.get("ts"), payload.get("env")
     if not isinstance(name, str) or not name:
         return None
-    if isinstance(ts, bool) or not isinstance(ts, (int, float)) or not math.isfinite(ts):
+    if isinstance(ts, bool) or not isinstance(ts, (int, float)):
+        return None
+    try:
+        ts = float(ts)  # an int too large for a float raises OverflowError
+    except OverflowError:
+        return None
+    if not math.isfinite(ts):
         return None
     if not isinstance(env, str) or env != environment:
+        return None
+    if payload.get("system") != system:
         return None
     age = time.time() - ts
     if age > COOKIE_MAX_AGE or -age > COOKIE_FUTURE_TOLERANCE:
         return None
-    return name
+    return name, payload.get("staff") is True
 
 
 @hookimpl
 def actor_from_request(datasette, request):
     """The signed-in person, with their groups from the staff-groups file, read on every request.
 
-    A file that cannot be used keeps anyone holding a good cookie at "staff".
+    A file that cannot be used keeps `staff` for a person who held it at sign-in
+    (the cookie says so), and no group for anyone else.
     """
     cookie = request.cookies.get(COOKIE_NAME)
     if not cookie:
@@ -116,12 +129,13 @@ def actor_from_request(datasette, request):
     except BadSignature:
         return None
     s = settings.load(datasette)
-    name = _session_name(payload, s.environment)
-    if name is None:
+    session = _session(payload, s.environment, s.system)
+    if session is None:
         return None
+    name, held_staff = session
     view = get_groups_file(datasette).view()
     if view.state is FileState.UNUSABLE:
-        groups = ["staff"]
+        groups = ["staff"] if held_staff else []
     else:
         groups = view.groups_for(s.system, name)
         if groups is None:

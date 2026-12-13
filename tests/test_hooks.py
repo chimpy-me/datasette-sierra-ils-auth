@@ -30,7 +30,7 @@ def test_returns_none_for_invalid_cookie(ds):
 
 
 def test_returns_none_for_a_cookie_signed_in_another_namespace(ds):
-    payload = {"id": "xmember", "ts": time.time(), "env": "dev"}
+    payload = {"id": "xmember", "ts": time.time(), "env": "dev", "system": "sierra", "staff": True}
     assert actor_from_request(ds, request_with({COOKIE_NAME: ds.sign(payload, "sierra-auth")})) is None
     assert actor_from_request(ds, request_with({COOKIE_NAME: ds.sign(payload, COOKIE_NAMESPACE)})) is not None
 
