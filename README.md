@@ -32,8 +32,9 @@ Datasette version. (The 0.3 releases are for older Datasette; see "Moving from
 - Every sign-in event is written to a small log database.
 
 Datasette's own cookie plugin is switched off by this add-on. So `ds_actor`
-cookies and signed API tokens do not sign anyone in, and `--root` stops the
-start (see "The startup guards"). The add-on's cookie is the only way in.
+cookies and signed API tokens do not sign anyone in. The add-on's cookie is the
+only way in. If the product is started with `--root`, nobody is signed in at all
+until it is started again without it.
 
 ## Install
 
@@ -179,8 +180,11 @@ setting's value.
    variable `SIERRA_AUTH_ADMIN_PASSWORD` is not set.
 3. The Datasette setting `allow_signed_tokens` is off
    (`--setting allow_signed_tokens off`).
-4. Datasette's root mode is off (no `--root`). With it on, any person whose
-   login is `root` would get every permission.
+4. Datasette's root mode is off. With it on, any person whose login is `root`
+   would get every permission. This guard sees root mode only when a program
+   turns it on before startup. `datasette serve --root` turns it on after these
+   checks, so the product does start; the add-on then treats everyone as signed
+   out, even after a sign-in that Sierra accepts.
 5. `SIERRA_AUTH_COOKIE_MAX_AGE`, when set, is a whole number from 1 to 86400.
 6. The sign-in log file (`SIERRA_AUTH_DB_PATH`, or `./sierra_auth.db`) is not
    also attached as a database. If it were, anyone could read it.
@@ -341,7 +345,7 @@ Read this before the first 1.0 start.
 - New required settings: `groups_path` and `environment`.
 - Everyone signs in again. The cookie format changed, so 0.3 cookies sign nobody in.
 - A product's own roles have no home on 1.0 yet.
-- API tokens do not work, and `--root` stops the start (see "What it does").
+- API tokens do not work, and with `--root` nobody is signed in (see "What it does").
 - The upgrade runs at startup. In a file whose version row says 1 or 2, it drops the old user, role and permission tables
   (these held password hashes), vacuums the file so freed pages are zeroed, and
   empties the write-ahead log, then marks the database version 3. If anything

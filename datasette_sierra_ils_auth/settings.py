@@ -179,7 +179,11 @@ def check_signed_tokens_off(datasette) -> None:
 
 
 def check_root_mode_off(datasette) -> None:
-    """`datasette serve --root` sets datasette.root_enabled; then any actor whose id is "root" may do anything."""
+    """With datasette.root_enabled set, any actor whose id is "root" may do anything.
+
+    This sees only a flag set before startup, by a program that builds its own Datasette.
+    `datasette serve --root` sets it after the startup hooks; actor_from_request covers that.
+    """
     if getattr(datasette, "root_enabled", False):
         raise _fail(
             "Datasette's root mode is on (--root), which would give every permission to a login named root; "

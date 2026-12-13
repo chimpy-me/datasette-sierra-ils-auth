@@ -184,8 +184,8 @@ def server_env(files, sierra_port):
 class Practice:
     """A running practice product; stopped by handle."""
 
-    def __init__(self, venv, files, tmp_path):
-        self.venv, self.files, self.tmp_path = venv, files, tmp_path
+    def __init__(self, venv, files, tmp_path, extra=()):
+        self.venv, self.files, self.tmp_path, self.extra = venv, files, tmp_path, list(extra)
         self.stand_in = self.server = self.logf = None
         self.sierra_port = free_port()
         self.port = free_port()
@@ -199,7 +199,7 @@ class Practice:
         )
         self.logf = open(self.log, "w")
         self.server = subprocess.Popen(
-            serve_cmd(self.venv, self.files, self.port),
+            serve_cmd(self.venv, self.files, self.port) + self.extra,
             cwd=self.tmp_path, env=server_env(self.files, self.sierra_port),
             stdout=self.logf, stderr=subprocess.STDOUT,
         )
@@ -327,3 +327,32 @@ def test_start_without_allow_sql_false_exits_with_the_guard(venv, tmp_path):
     assert proc.returncode != 0
     assert "gates a table (allow or permissions) but leaves free-form SQL on" in out
     assert "allow_sql: false" in out
+
+
+@pytest.mark.parametrize("extra", [[], ["--root"]], ids=["without --root", "with --root"])
+def test_root_mode_signs_nobody_in(venv, tmp_path, extra):
+    """`serve --root` switches root mode on after the startup hooks, so only a real server can show this.
+
+    The login is named `root`, the one name Datasette gives every permission in root mode.
+    Without --root (the twin) the same login is an ordinary person in the file.
+    """
+    files = make_practice(tmp_path / "files")
+    doc = make_doc()
+    member = next(p for p in doc["principals"] if p["identities"][0]["name"] == "xmember")
+    member["identities"][0]["name"] = "root"
+    write_doc(files["groups"], doc)
+    work = tmp_path / "run"
+    work.mkdir()
+    p = Practice(venv, files, work, extra)
+    try:
+        p.start()
+        root_mode = bool(extra)
+        assert ("/-/auth-token?token=" in p.log.read_text()) is root_mode  # root mode really is on
+        _, cookie = p.sign_in("root")
+        assert cookie is not None
+        actor = json.loads(http("GET", f"{p.url}{BASE}/-/actor.json", cookie=cookie)[2])["actor"]
+        seen = (actor and actor["id"], p.status("/ground/patrons", cookie), p.status("/-/permissions", cookie))
+        assert seen == ((None, 403, 403) if root_mode else ("root", 200, 403))
+        assert p.status("/ground/open_list", cookie) == 200
+    finally:
+        p.stop()

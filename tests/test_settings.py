@@ -425,7 +425,9 @@ def test_a_permissions_entry_naming_no_action_stops_startup(monkeypatch, tmp_pat
 
 def test_root_mode_stops_startup(monkeypatch, tmp_path):
     ds = make_ds(monkeypatch, tmp_path)
-    ds.root_enabled = True  # what `datasette serve --root` sets (datasette/cli.py)
+    # Set before startup, as a program building its own Datasette could. `datasette serve --root`
+    # sets it after startup: see test_hooks.py and test_practice_product.py.
+    ds.root_enabled = True
     assert "--root" in refused(ds)
     start(make_ds(monkeypatch, tmp_path))  # twin: root_enabled is False by default
 

@@ -120,7 +120,13 @@ def actor_from_request(datasette, request):
 
     A file that cannot be used keeps `staff` for a person who held it at sign-in
     (the cookie says so), and no group for anyone else.
+
+    While Datasette's root mode is on, nobody is signed in: Datasette would give
+    a login named `root` every permission. `datasette serve --root` switches it
+    on after the startup hooks, so the startup guard cannot see it.
     """
+    if datasette.root_enabled:
+        return None
     cookie = request.cookies.get(COOKIE_NAME)
     if not cookie:
         return None
