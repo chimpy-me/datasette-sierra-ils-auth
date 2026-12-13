@@ -157,8 +157,9 @@ def lake_db(tmp_path):
 
 
 async def gated_ds(monkeypatch, tmp_path):
+    """Attached immutable (as `datasette -i`): Datasette refuses to download a mutable file whatever the permissions."""
     config = {"databases": {"lake": {"allow_sql": False, "tables": {"patrons": {"allow": {"groups": "patron-data"}}}}}}
-    return await started(monkeypatch, tmp_path, files=[str(lake_db(tmp_path))], config=config)
+    return await started(monkeypatch, tmp_path, immutables=[str(lake_db(tmp_path))], config=config)
 
 
 async def get(ds, path, who):
@@ -185,3 +186,12 @@ async def test_the_gate_lets_a_member_in_and_no_one_else(monkeypatch, tmp_path):
 
     for who in ("xmember", "xstaff", "xghost", "xlapsed", None):
         assert (await get(ds, "/lake/open_list.json", who)).status_code == 200, who
+
+
+async def test_the_same_file_downloads_when_nothing_is_gated(monkeypatch, tmp_path):
+    """The control for the 403 on /lake.db above: the same immutable file, nothing gated, downloads allowed."""
+    ds = await started(monkeypatch, tmp_path, immutables=[str(lake_db(tmp_path))],
+                       settings={"default_allow_download": True})
+    for who in ("xstaff", None):
+        r = await get(ds, "/lake.db", who)
+        assert r.status_code == 200 and b"made-up patron" in r.content, who

@@ -1,6 +1,7 @@
 """Shared helpers for the add-on's tests."""
 
 import re
+import sqlite3
 import time
 
 from datasette.app import Datasette
@@ -15,15 +16,26 @@ _DEFAULT = object()
 
 
 def make_ds(
-    monkeypatch, tmp_path, doc=_DEFAULT, *, settings=None, config=None, files=None, crossdb=False, **plugin_config
+    monkeypatch,
+    tmp_path,
+    doc=_DEFAULT,
+    *,
+    settings=None,
+    config=None,
+    files=None,
+    immutables=None,
+    crossdb=False,
+    **plugin_config,
 ):
     """A Datasette on a fresh auth DB; call `await ds.invoke_startup()` after.
 
     The groups file is `tmp_path/staff-groups.json`, written from `doc` (default
     `make_doc()`); `doc=None` leaves it missing. Plugin settings default to that
     file and environment "dev"; pass one as None to leave it out. Signed tokens
-    are off unless `settings` says otherwise. `config` is merged into the
-    Datasette configuration (for "databases" and top-level "allow_sql").
+    and database downloads are off unless `settings` says otherwise, as a product
+    with a gated table needs. `config` is merged into the Datasette configuration
+    (for "databases" and top-level "allow_sql"). `files` are attached mutable,
+    `immutables` immutable (as `datasette -i`).
     """
     for var in ("SIERRA_API_BASE", "SIERRA_CLIENT_KEY", "SIERRA_CLIENT_SECRET",
                 "SIERRA_AUTH_LOGIN_REDIRECT"):
@@ -40,11 +52,26 @@ def make_ds(
     full = {**(config or {}), "plugins": {"datasette-sierra-ils-auth": plugin}}
     return Datasette(
         files or [],
+        immutables=immutables or [],
         memory=True,
         crossdb=crossdb,
         config=full,
-        settings={"allow_signed_tokens": False, **(settings or {})},
+        settings={"allow_signed_tokens": False, "default_allow_download": False, **(settings or {})},
     )
+
+
+def make_lake(path, view=False):
+    """A made-up database: `patrons` (to be gated) and `open_list`; with `view`, also `v_patrons` over patrons."""
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE patrons (id INTEGER PRIMARY KEY, name TEXT)")
+    conn.execute("INSERT INTO patrons VALUES (1, 'made-up patron')")
+    conn.execute("CREATE TABLE open_list (id INTEGER PRIMARY KEY, title TEXT)")
+    conn.execute("INSERT INTO open_list VALUES (1, 'made-up title')")
+    if view:
+        conn.execute("CREATE VIEW v_patrons AS SELECT * FROM patrons")
+    conn.commit()
+    conn.close()
+    return path
 
 
 def own_cookie(ds, name, ts=None, env=None) -> dict:

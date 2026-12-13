@@ -6,7 +6,6 @@ import math
 import os
 import sqlite3
 import time
-from pathlib import Path
 
 from datasette import Response, hookimpl
 from datasette.permissions import PermissionSQL
@@ -22,7 +21,8 @@ from .superusers import SUPERUSER_ACTIONS, is_superuser
 PLUGIN_NAME = "datasette-sierra-ils-auth"
 
 COOKIE_NAME = os.environ.get("SIERRA_AUTH_COOKIE_NAME", "ds_sierra_auth")
-COOKIE_MAX_AGE = int(os.environ.get("SIERRA_AUTH_COOKIE_MAX_AGE", 86400))
+# Seconds, from 1 to 86400; None when SIERRA_AUTH_COOKIE_MAX_AGE is not usable, and then startup stops.
+COOKIE_MAX_AGE = settings.cookie_max_age(os.environ.get("SIERRA_AUTH_COOKIE_MAX_AGE"))
 COOKIE_NAMESPACE = "sierra-auth-2"
 # A cookie stamped further ahead than this is nobody (clock skew between hosts allowed).
 COOKIE_FUTURE_TOLERANCE = 60
@@ -31,8 +31,7 @@ COOKIE_FUTURE_TOLERANCE = 60
 def get_sign_in_log(datasette) -> SignInLog:
     """One SignInLog per Datasette instance, at SIERRA_AUTH_DB_PATH (default: sierra_auth.db here)."""
     if getattr(datasette, "_sierra_sign_in_log", None) is None:
-        db_path = os.environ.get("SIERRA_AUTH_DB_PATH") or Path.cwd() / "sierra_auth.db"
-        datasette._sierra_sign_in_log = SignInLog(Path(db_path))
+        datasette._sierra_sign_in_log = SignInLog(settings.sign_in_log_path())
     return datasette._sierra_sign_in_log
 
 
@@ -57,27 +56,33 @@ def get_sierra_client(datasette) -> SierraAPI | None:
 @hookimpl
 def startup(datasette):
     """Check the configuration, then initialize the Sierra API client."""
-    settings.check_startup(datasette)
-    try:
-        get_sign_in_log(datasette)  # the old tables are scrubbed now, not at the first sign-in
-    except (OSError, sqlite3.Error, ScrubIncomplete) as e:
-        raise StartupError(
-            f"{PLUGIN_NAME}: the sign-in log cannot be opened or cleaned of its old tables ({e}). "
-            "Check that SIERRA_AUTH_DB_PATH names a writable file and that nothing else is using it, then start again."
-        ) from e
 
-    base_url = os.environ.get("SIERRA_API_BASE")
-    client_key = os.environ.get("SIERRA_CLIENT_KEY")
-    client_secret = os.environ.get("SIERRA_CLIENT_SECRET")
+    async def inner():
+        # Async because some guards look inside the attached databases (views, table names).
+        await settings.check_startup(datasette, COOKIE_MAX_AGE)
+        try:
+            get_sign_in_log(datasette)  # the old tables are scrubbed now, not at the first sign-in
+        except (OSError, sqlite3.Error, ScrubIncomplete) as e:
+            raise StartupError(
+                f"{PLUGIN_NAME}: the sign-in log cannot be opened or cleaned of its old tables ({e}). "
+                "Check that SIERRA_AUTH_DB_PATH names a writable file and that nothing else is using it, "
+                "then start again."
+            ) from e
 
-    if all([base_url, client_key, client_secret]):
-        datasette._sierra_client = SierraAPI(
-            base_url=base_url,
-            client_id=client_key,
-            client_secret=client_secret,
-        )
-    else:
-        datasette._sierra_client = None
+        base_url = os.environ.get("SIERRA_API_BASE")
+        client_key = os.environ.get("SIERRA_CLIENT_KEY")
+        client_secret = os.environ.get("SIERRA_CLIENT_SECRET")
+
+        if all([base_url, client_key, client_secret]):
+            datasette._sierra_client = SierraAPI(
+                base_url=base_url,
+                client_id=client_key,
+                client_secret=client_secret,
+            )
+        else:
+            datasette._sierra_client = None
+
+    return inner
 
 
 def _session_name(payload, environment: str) -> str | None:

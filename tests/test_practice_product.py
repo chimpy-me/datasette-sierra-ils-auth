@@ -162,6 +162,7 @@ def serve_cmd(venv: Path, files: dict, port: int):
         str(venv / "bin" / "datasette"), "serve", str(files["db"]),
         "--config", str(files["config"]),
         "--setting", "allow_signed_tokens", "off",
+        "--setting", "default_allow_download", "off",
         "--setting", "base_url", BASE + "/",
         "--host", "127.0.0.1", "--port", str(port),
     ]
