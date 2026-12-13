@@ -176,10 +176,20 @@ def register_routes():
 
 @hookimpl
 def menu_links(datasette, actor, request):
-    """Log in for a signed-out visitor, Log out for a signed-in one."""
+    """Log in for a signed-out visitor, Log out for a signed-in one; both while a cookie is nobody for now."""
+    log_in = {"href": datasette.urls.path("/-/sierra-auth/login"), "label": "Log in"}
+    log_out = {"href": datasette.urls.path("/-/sierra-auth/logout"), "label": "Log out"}
     if actor:
-        return [{"href": datasette.urls.path("/-/sierra-auth/logout"), "label": "Log out"}]
-    return [{"href": datasette.urls.path("/-/sierra-auth/login"), "label": "Log in"}]
+        return [log_out]
+    if request and COOKIE_NAME in request.cookies:
+        return [log_in, log_out]
+    return [log_in]
+
+
+@hookimpl
+def extra_template_vars():
+    """Hide Datasette's own Log out button, shown for a left-over `ds_actor` cookie: it would not sign anyone out here."""
+    return {"show_logout": False}
 
 
 REFUSED = "You are signed in as {}, but this page needs access your login does not have."
