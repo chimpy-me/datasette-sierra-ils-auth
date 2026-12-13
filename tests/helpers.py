@@ -2,12 +2,10 @@
 
 import re
 import time
-from pathlib import Path
 
 from datasette.app import Datasette
 
 from datasette_sierra_ils_auth import COOKIE_NAME, COOKIE_NAMESPACE
-from datasette_sierra_ils_auth.auth_db import AuthDB
 
 from .groups_fixture import make_doc, write_doc
 
@@ -53,10 +51,6 @@ def own_cookie(ds, name, ts=None, env=None) -> dict:
     """The add-on's own session cookie for `name`, signed as a test needs it."""
     payload = {"id": name, "ts": time.time() if ts is None else ts, "env": "dev" if env is None else env}
     return {COOKIE_NAME: ds.sign(payload, COOKIE_NAMESPACE)}
-
-
-def auth_db_for(tmp_path) -> AuthDB:
-    return AuthDB(Path(tmp_path / "auth.db"))
 
 
 class FakeResponse:

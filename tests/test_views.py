@@ -83,44 +83,9 @@ async def test_login_success_sets_cookie(ds):
 
 
 @pytest.mark.asyncio
-async def test_login_makes_no_user_row(ds, tmp_path):
-    """Signing in no longer creates a local user."""
-    await ds.invoke_startup()
-    install_sierra(ds)
-    await ds.client.post(
-        "/-/sierra-auth/login",
-        data={"username": "xmember", "password": SIERRA_PW},
-        follow_redirects=False,
-    )
-    from .helpers import auth_db_for
-
-    assert auth_db_for(tmp_path).get_user("xmember") is None
-
-
-@pytest.mark.asyncio
 async def test_logout_redirects(ds):
     """Logout should redirect to home."""
     response = await ds.client.get("/-/sierra-auth/logout", follow_redirects=False)
 
     assert response.status_code == 302  # Redirect
     assert response.headers.get("location") == "/"
-
-
-# Admin view tests
-
-@pytest.mark.asyncio
-async def test_admin_users_requires_login(ds):
-    """Admin users page should redirect to login if not authenticated."""
-    response = await ds.client.get("/-/sierra-auth/admin/users", follow_redirects=False)
-
-    assert response.status_code == 302
-    assert "login" in response.headers.get("location", "")
-
-
-@pytest.mark.asyncio
-async def test_admin_user_edit_requires_login(ds):
-    """Admin user edit page should redirect to login if not authenticated."""
-    response = await ds.client.get("/-/sierra-auth/admin/users/1", follow_redirects=False)
-
-    assert response.status_code == 302
-    assert "login" in response.headers.get("location", "")

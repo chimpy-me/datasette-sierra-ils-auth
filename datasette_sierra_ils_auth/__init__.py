@@ -12,8 +12,8 @@ from itsdangerous import BadSignature
 from sierra_ils_utils import SierraAPI
 
 from . import settings
-from .auth_db import AuthDB
 from .groups_file import FileState, GroupsFile
+from .sign_in_log import SignInLog
 
 PLUGIN_NAME = "datasette-sierra-ils-auth"
 
@@ -24,13 +24,12 @@ COOKIE_NAMESPACE = "sierra-auth-2"
 COOKIE_FUTURE_TOLERANCE = 60
 
 
-def get_auth_db(datasette) -> AuthDB:
-    """Get or create AuthDB instance."""
-    db_path = os.environ.get("SIERRA_AUTH_DB_PATH")
-    if not db_path:
-        # Default to current working directory
-        db_path = Path.cwd() / "sierra_auth.db"
-    return AuthDB(Path(db_path))
+def get_sign_in_log(datasette) -> SignInLog:
+    """One SignInLog per Datasette instance, at SIERRA_AUTH_DB_PATH (default: sierra_auth.db here)."""
+    if getattr(datasette, "_sierra_sign_in_log", None) is None:
+        db_path = os.environ.get("SIERRA_AUTH_DB_PATH") or Path.cwd() / "sierra_auth.db"
+        datasette._sierra_sign_in_log = SignInLog(Path(db_path))
+    return datasette._sierra_sign_in_log
 
 
 def get_plugin_config(datasette) -> dict:
@@ -116,70 +115,27 @@ def actor_from_request(datasette, request):
 
 @hookimpl
 def register_routes():
-    """Register login/logout and admin routes."""
-    from .views import login, logout, admin_users, admin_user_edit
+    """Register the sign-in and sign-out routes."""
+    from .views import login, logout
 
     return [
         (r"^/-/sierra-auth/login$", login),
         (r"^/-/sierra-auth/logout$", logout),
-        (r"^/-/sierra-auth/admin/users$", admin_users),
-        (r"^/-/sierra-auth/admin/users/(?P<user_id>\d+)$", admin_user_edit),
     ]
 
 
 @hookimpl
 def menu_links(datasette, actor, request):
-    """Add login/logout and admin links to the menu."""
+    """Log in for a signed-out visitor, Log out for a signed-in one."""
     if actor:
-        links = []
-        # Add admin link if user has permission
-        if "admin" in actor.get("roles", []) or "manage-users" in actor.get("_permissions", []):
-            links.append({"href": datasette.urls.path("/-/sierra-auth/admin/users"), "label": "Manage users"})
-        links.append({"href": datasette.urls.path("/-/sierra-auth/logout"), "label": "Log out"})
-        return links
-    else:
-        return [
-            {"href": datasette.urls.path("/-/sierra-auth/login"), "label": "Log in"},
-        ]
+        return [{"href": datasette.urls.path("/-/sierra-auth/logout"), "label": "Log out"}]
+    return [{"href": datasette.urls.path("/-/sierra-auth/login"), "label": "Log in"}]
 
 
 @hookimpl
 def forbidden(datasette, request, message):
-    """Explain a 403 to a signed-in user who has no role yet.
-
-    Returns None when there is no actor, so Datasette's default page applies.
-    """
-    actor = request.actor
-    if not has_no_role(actor):
-        return None
-
-    async def inner():
-        return await no_role_response(datasette, request, actor)
-
-    return inner
-
-
-def has_no_role(actor) -> bool:
-    """A signed-in actor holding no role and no permission."""
-    return bool(actor) and not actor.get("roles") and not actor.get("_permissions")
-
-
-async def no_role_response(datasette, request, actor):
-    from datasette import Response
-
-    return Response.html(
-        await datasette.render_template(
-            "sierra_auth_error.html",
-            {
-                "error": (
-                    f"You are signed in as {actor.get('id')} but have no role yet; "
-                    "ask the administrator."
-                )
-            },
-            request=request,
-        ),
-        status=403,
-    )
+    """Datasette's own 403 page applies for now."""
+    return None
 
 
 # Design 13a item 1: Datasette's own cookie plugin turns a signed `ds_actor` cookie
