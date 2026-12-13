@@ -1,6 +1,7 @@
 """Shared helpers for the v0.2.0 tests."""
 
 import re
+import time
 from pathlib import Path
 
 from datasette.app import Datasette
@@ -18,10 +19,15 @@ def make_ds(monkeypatch, tmp_path, plugin_config=None, settings=None):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("SIERRA_AUTH_DB_PATH", str(tmp_path / "auth.db"))
     monkeypatch.setenv("SIERRA_AUTH_ADMIN_PASSWORD", ADMIN_PW)
-    metadata = {}
+    config = {}
     if plugin_config is not None:
-        metadata["plugins"] = {"datasette-sierra-ils-auth": plugin_config}
-    return Datasette(memory=True, metadata=metadata, settings=settings or {})
+        config["plugins"] = {"datasette-sierra-ils-auth": plugin_config}
+    return Datasette(memory=True, config=config, settings=settings or {})
+
+
+def own_cookie(ds, name, ts=None) -> dict:
+    """The add-on's own session cookie for `name`, signed as a test needs it."""
+    return {COOKIE_NAME: ds.sign({"id": name, "ts": time.time() if ts is None else ts}, "sierra-auth")}
 
 
 def auth_db_for(tmp_path) -> AuthDB:
@@ -42,17 +48,10 @@ def add_local_user(tmp_path, login, password):
         conn.close()
 
 
-def csrf(response):
-    for cookie in response.cookies.jar:
-        if cookie.name == "ds_csrftoken":
-            return cookie.value
-
-
 async def post_login(ds, username, password, headers=None):
-    page = await ds.client.get("/-/sierra-auth/login")
     return await ds.client.post(
         "/-/sierra-auth/login",
-        data={"username": username, "password": password, "csrftoken": csrf(page)},
+        data={"username": username, "password": password},
         follow_redirects=False,
         headers=headers,
     )

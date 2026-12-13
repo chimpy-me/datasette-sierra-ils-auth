@@ -7,6 +7,8 @@ from pathlib import Path
 
 from datasette.app import Datasette
 
+from .helpers import own_cookie
+
 
 @pytest.fixture
 def temp_db_path():
@@ -22,14 +24,6 @@ def mock_sierra_client():
     client = MagicMock()
     client.async_request = AsyncMock()
     return client
-
-
-def extract_csrftoken(response):
-    """Extract CSRF token from response cookies."""
-    for cookie in response.cookies.jar:
-        if cookie.name == "ds_csrftoken":
-            return cookie.value
-    return None
 
 
 @pytest.mark.asyncio
@@ -51,13 +45,9 @@ async def test_login_requires_credentials(temp_db_path):
     with patch.dict("os.environ", {"SIERRA_AUTH_DB_PATH": temp_db_path}):
         datasette = Datasette(memory=True)
 
-        # Get CSRF token first
-        login_page = await datasette.client.get("/-/sierra-auth/login")
-        csrftoken = extract_csrftoken(login_page)
-
         response = await datasette.client.post(
             "/-/sierra-auth/login",
-            data={"username": "", "password": "", "csrftoken": csrftoken},
+            data={"username": "", "password": ""},
         )
 
     assert response.status_code == 400
@@ -74,15 +64,11 @@ async def test_login_without_sierra_config_shows_error(temp_db_path):
         # Ensure no Sierra client
         datasette._sierra_client = None
 
-        login_page = await datasette.client.get("/-/sierra-auth/login")
-        csrftoken = extract_csrftoken(login_page)
-
         response = await datasette.client.post(
             "/-/sierra-auth/login",
             data={
                 "username": "testuser",
                 "password": "testpass",
-                "csrftoken": csrftoken,
             },
         )
 
@@ -102,15 +88,11 @@ async def test_login_with_invalid_credentials(temp_db_path, mock_sierra_client):
         with patch("datasette_sierra_ils_auth.views.get_sierra_client", return_value=mock_sierra_client):
             datasette = Datasette(memory=True)
 
-            login_page = await datasette.client.get("/-/sierra-auth/login")
-            csrftoken = extract_csrftoken(login_page)
-
             response = await datasette.client.post(
                 "/-/sierra-auth/login",
                 data={
                     "username": "baduser",
                     "password": "badpass",
-                    "csrftoken": csrftoken,
                 },
             )
 
@@ -130,15 +112,11 @@ async def test_login_success_sets_cookie(temp_db_path, mock_sierra_client):
         with patch("datasette_sierra_ils_auth.views.get_sierra_client", return_value=mock_sierra_client):
             datasette = Datasette(memory=True)
 
-            login_page = await datasette.client.get("/-/sierra-auth/login")
-            csrftoken = extract_csrftoken(login_page)
-
             response = await datasette.client.post(
                 "/-/sierra-auth/login",
                 data={
                     "username": "gooduser",
                     "password": "goodpass",
-                    "csrftoken": csrftoken,
                 },
                 follow_redirects=False,
             )
@@ -160,23 +138,18 @@ async def test_login_creates_user_on_first_login(temp_db_path, mock_sierra_clien
         with patch("datasette_sierra_ils_auth.views.get_sierra_client", return_value=mock_sierra_client):
             datasette = Datasette(
                 memory=True,
-                metadata={"plugins": {"datasette-sierra-ils-auth": {
+                config={"plugins": {"datasette-sierra-ils-auth": {
                     "default_role": "viewer",
                     "seed_roles": {"viewer": ["view-database-collection"]},
                 }}},
             )
             await datasette.invoke_startup()
 
-            login_page = await datasette.client.get("/-/sierra-auth/login")
-            csrftoken = extract_csrftoken(login_page)
-
-            # Login
             await datasette.client.post(
                 "/-/sierra-auth/login",
                 data={
                     "username": "newuser",
                     "password": "pass",
-                    "csrftoken": csrftoken,
                 },
                 follow_redirects=False,
             )
@@ -229,15 +202,37 @@ async def test_admin_users_requires_permission(temp_db_path):
     with patch.dict("os.environ", {"SIERRA_AUTH_DB_PATH": temp_db_path}, clear=True):
         datasette = Datasette(memory=True)
 
-        # Create a non-admin actor
-        with patch("datasette_sierra_ils_auth.views.get_auth_db") as mock_get_db:
-            # Mock request with non-admin actor
-            response = await datasette.client.get(
-                "/-/sierra-auth/admin/users",
-                cookies={"ds_actor": datasette.sign({"a": {"id": "user", "roles": ["viewer"], "_permissions": []}}, "actor")},
-            )
+        await datasette.invoke_startup()
+        from datasette_sierra_ils_auth.auth_db import AuthDB
+        auth_db = AuthDB(Path(temp_db_path))
+        auth_db.apply_seed_roles({"viewer": ["view-instance"]})
+        auth_db.create_user("xmember", default_role="viewer")
+
+        response = await datasette.client.get(
+            "/-/sierra-auth/admin/users",
+            cookies=own_cookie(datasette, "xmember"),
+        )
 
     assert response.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_admin_users_lets_the_admin_in(temp_db_path):
+    """Same set-up as the refusal above: the admin's own cookie gets the page."""
+    with patch.dict(
+        "os.environ",
+        {"SIERRA_AUTH_DB_PATH": temp_db_path, "SIERRA_AUTH_ADMIN_PASSWORD": "adminpw"},
+        clear=True,
+    ):
+        datasette = Datasette(memory=True)
+        await datasette.invoke_startup()
+
+        response = await datasette.client.get(
+            "/-/sierra-auth/admin/users",
+            cookies=own_cookie(datasette, "admin"),
+        )
+
+    assert response.status_code == 200
 
 
 @pytest.mark.asyncio

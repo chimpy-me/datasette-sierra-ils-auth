@@ -28,7 +28,7 @@ def get_auth_db(datasette) -> AuthDB:
 
 
 def get_plugin_config(datasette) -> dict:
-    """Plugin config from metadata (`plugins: datasette-sierra-ils-auth:`)."""
+    """Plugin config (`plugins: datasette-sierra-ils-auth:`)."""
     return datasette.plugin_config(PLUGIN_NAME) or {}
 
 
@@ -102,35 +102,6 @@ def actor_from_request(datasette, request):
 
 
 @hookimpl
-def permission_allowed(datasette, actor, action, resource):
-    """Check if actor has permission for the given action."""
-    if actor is None:
-        return None  # Defer to other plugins/defaults
-
-    # Admins can do everything
-    if "admin" in actor.get("roles", []):
-        return True
-
-    permissions = actor.get("_permissions", [])
-
-    # Build permission key
-    if resource:
-        if isinstance(resource, str):
-            permission_key = f"{action}-{resource}"
-        else:
-            # resource might be a tuple like (database, table)
-            permission_key = f"{action}-{'-'.join(str(r) for r in resource)}"
-    else:
-        permission_key = action
-
-    if permission_key in permissions:
-        return True
-
-    # Return None to defer to other plugins/defaults
-    return None
-
-
-@hookimpl
 def register_routes():
     """Register login/logout and admin routes."""
     from .views import login, logout, admin_users, admin_user_edit
@@ -196,3 +167,15 @@ async def no_role_response(datasette, request, actor):
         ),
         status=403,
     )
+
+
+# Design 13a item 1: Datasette's own cookie plugin turns a signed `ds_actor` cookie
+# into a signed-in person. This add-on's cookie must be the only way to become one,
+# so that plugin is blocked, for the whole process.
+# These two lines MUST stay the last lines of this module, after every hook function:
+# `from datasette.plugins import pm` can run Datasette's entry-point loading, which
+# registers this module while it is half-loaded, with no hooks yet, while
+# `pm.has_plugin` still says True. At the very end both import orders give every hook.
+from datasette.plugins import pm  # noqa: E402
+
+pm.set_blocked("datasette.actor_auth_cookie")

@@ -1,4 +1,4 @@
-"""Tests for plugin hooks - actor_from_request and permission_allowed."""
+"""Tests for plugin hooks - actor_from_request."""
 
 import pytest
 from unittest.mock import MagicMock, patch
@@ -10,7 +10,6 @@ from datasette.app import Datasette
 
 from datasette_sierra_ils_auth import (
     actor_from_request,
-    permission_allowed,
     COOKIE_NAME,
     COOKIE_MAX_AGE,
 )
@@ -131,80 +130,3 @@ class TestActorFromRequest:
 
         assert "view-instance" in result["_permissions"]
         assert "view-database-collection" in result["_permissions"]
-
-
-class TestPermissionAllowed:
-    def test_returns_none_for_anonymous(self, datasette_instance):
-        """Should return None for anonymous users (defer to defaults)."""
-        result = permission_allowed(datasette_instance, None, "view-instance", None)
-
-        assert result is None
-
-    def test_admin_can_do_everything(self, datasette_instance):
-        """Admin role should have all permissions."""
-        actor = {"id": "admin", "roles": ["admin"], "_permissions": []}
-
-        assert permission_allowed(datasette_instance, actor, "view-instance", None) is True
-        assert permission_allowed(datasette_instance, actor, "execute-sql", None) is True
-        assert permission_allowed(datasette_instance, actor, "manage-users", None) is True
-        assert permission_allowed(datasette_instance, actor, "anything-else", None) is True
-
-    def test_permission_check_without_resource(self, datasette_instance):
-        """Should check permission without resource."""
-        actor = {
-            "id": "user",
-            "roles": ["viewer"],
-            "_permissions": ["view-instance"],
-        }
-
-        result = permission_allowed(datasette_instance, actor, "view-instance", None)
-
-        assert result is True
-
-    def test_permission_check_with_string_resource(self, datasette_instance):
-        """Should check permission with string resource."""
-        actor = {
-            "id": "user",
-            "roles": ["viewer"],
-            "_permissions": ["view-database-collection"],
-        }
-
-        result = permission_allowed(datasette_instance, actor, "view-database", "collection")
-
-        assert result is True
-
-    def test_permission_check_with_tuple_resource(self, datasette_instance):
-        """Should check permission with tuple resource."""
-        actor = {
-            "id": "user",
-            "roles": ["viewer"],
-            "_permissions": ["view-table-mydb-mytable"],
-        }
-
-        result = permission_allowed(datasette_instance, actor, "view-table", ("mydb", "mytable"))
-
-        assert result is True
-
-    def test_returns_none_for_missing_permission(self, datasette_instance):
-        """Should return None if permission not found (defer to defaults)."""
-        actor = {
-            "id": "user",
-            "roles": ["viewer"],
-            "_permissions": ["view-instance"],
-        }
-
-        result = permission_allowed(datasette_instance, actor, "execute-sql", None)
-
-        assert result is None
-
-    def test_viewer_cannot_view_patrons(self, datasette_instance):
-        """Viewer role should not have access to patrons database."""
-        actor = {
-            "id": "user",
-            "roles": ["viewer"],
-            "_permissions": ["view-instance", "view-database-collection"],
-        }
-
-        result = permission_allowed(datasette_instance, actor, "view-database", "patrons")
-
-        assert result is None  # Defers (will be denied by default)
