@@ -125,7 +125,11 @@ async def login(datasette, request):
 
     s = settings.load(datasette)
     # Look again: the file may have changed while Sierra was answering.
-    groups = groups_file.view().groups_for(s.system, sierra_login)
+    view = groups_file.view()
+    if view.state is FileState.UNUSABLE:
+        sign_in_log.record(sierra_login, "login_closed", f"staff list unusable: {view.reason}")
+        return await _page(datasette, request, WORDS_CLOSED, status=503)
+    groups = view.groups_for(s.system, sierra_login)
     if groups is None:
         sign_in_log.record(sierra_login, "login_refused", "not on the staff list")
         return await _page(datasette, request, WORDS_REFUSED, status=403)

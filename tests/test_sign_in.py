@@ -95,6 +95,49 @@ async def test_stale_file_still_signs_in_a_listed_person(monkeypatch, tmp_path):
     assert r.status_code == 403 and REFUSED in text_of(r)
 
 
+async def test_stale_file_signs_in_a_listed_person_without_staff_with_no_groups(monkeypatch, tmp_path):
+    doc = make_doc()
+    doc["principals"].append(
+        {
+            "account": "acct-9",
+            "branch": "",
+            "identities": [{"system": "sierra", "name": "xnostaff"}],
+            "groups": [{"group": "patron-data", "via": "grant", "sign_in_window_days": 30}],
+        }
+    )
+    ds, _ = await started(monkeypatch, tmp_path, doc=doc)
+    write_doc(tmp_path / "staff-groups.json", doc, checked_at=datetime.now(timezone.utc) - timedelta(days=4))
+    actor, _ = await sign_in(ds, "xnostaff")
+    assert actor["groups"] == []
+    r = await post_login(ds, "xghost", SIERRA_PW)
+    assert r.status_code == 403 and REFUSED in text_of(r)
+
+
+class FileGoesAwayDuringSierra(FakeSierra):
+    def __init__(self, path):
+        super().__init__()
+        self.path = path
+
+    async def async_request(self, method, url, json=None):
+        self.path.unlink(missing_ok=True)
+        return await super().async_request(method, url, json=json)
+
+
+async def test_file_lost_while_sierra_answers_closes_sign_in(monkeypatch, tmp_path):
+    ds, _ = await started(monkeypatch, tmp_path)
+    path = tmp_path / "staff-groups.json"
+    sierra = install_sierra(ds, FileGoesAwayDuringSierra(path))
+    r = await post_login(ds, "xmember", SIERRA_PW)
+    assert r.status_code == 503 and CLOSED in text_of(r) and REFUSED not in text_of(r)
+    assert session_cookie(r) is None
+    assert [row[1] for row in log_rows(tmp_path)] == ["login_closed"]
+    assert len(sierra.calls) == 1
+    # same set-up, file in place and left alone: signs in
+    write_doc(path, make_doc())
+    install_sierra(ds)
+    assert (await post_login(ds, "xmember", SIERRA_PW)).status_code == 302
+
+
 async def test_other_case_accepted_by_sierra_is_refused_by_the_file(monkeypatch, tmp_path):
     ds, sierra = await started(monkeypatch, tmp_path)
     r = await post_login(ds, "Xmember", SIERRA_PW)
@@ -191,7 +234,7 @@ async def test_password_is_nowhere_in_the_log(monkeypatch, tmp_path):
     await post_login(ds, "xmember", secret)                  # success
     (tmp_path / "staff-groups.json").unlink()
     await post_login(ds, "xmember", secret)                  # closed
-    install_sierra(ds, FakeSierra(error=RuntimeError("down")))
+    install_sierra(ds, FakeSierra(error=RuntimeError("down " + secret)))
     write_doc(tmp_path / "staff-groups.json", make_doc())
     await post_login(ds, "xmember", secret)                  # unreachable
     rows = log_rows(tmp_path)
