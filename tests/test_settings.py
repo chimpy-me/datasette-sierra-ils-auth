@@ -121,3 +121,47 @@ def test_cross_database_queries_beside_a_gated_table_stop_startup(monkeypatch, t
 def test_cross_database_queries_with_no_gated_table_start(monkeypatch, tmp_path):
     config = {"databases": {"lake": {"tables": {"open_list": {}}}}}
     start(make_ds(monkeypatch, tmp_path, config=config, crossdb=True))
+
+
+# Every other way Datasette 1.0a48 gates a table (default_permissions/config.py).
+VIEW_TABLE = {"view-table": {"groups": "patron-data"}}
+SQL_GATED_SHAPES = {
+    "table permissions": lambda: ({}, {"tables": {"patrons": {"permissions": VIEW_TABLE}}}),
+    "database permissions": lambda: ({}, {"permissions": VIEW_TABLE}),
+    "root permissions": lambda: ({"permissions": VIEW_TABLE}, {}),
+}
+
+
+@pytest.mark.parametrize("shape", list(SQL_GATED_SHAPES))
+@pytest.mark.parametrize("sql_off", [False, True])
+def test_sql_guard_sees_every_way_to_gate_a_table(monkeypatch, tmp_path, shape, sql_off):
+    root, db = SQL_GATED_SHAPES[shape]()
+    if sql_off:
+        db["allow_sql"] = False
+    ds = make_ds(monkeypatch, tmp_path, config={**root, "databases": {"lake": db}})
+    if sql_off:
+        start(ds)  # the control: same gate, SQL off on the database
+    else:
+        message = refused(ds)
+        assert "lake" in message and "allow_sql" in message
+
+
+CROSSDB_GATED_SHAPES = {
+    "database allow": lambda: ({}, {"allow": {"groups": "patron-data"}}),
+    "root allow": lambda: ({"allow": {"groups": "staff"}}, {}),
+    "table permissions": lambda: ({}, {"tables": {"patrons": {"permissions": VIEW_TABLE}}}),
+    "database permissions": lambda: ({}, {"permissions": {"execute-sql": {"groups": "patron-data"}}}),
+    "root permissions": lambda: ({"permissions": {"view-database": {"groups": "staff"}}}, {}),
+}
+
+
+@pytest.mark.parametrize("shape", list(CROSSDB_GATED_SHAPES))
+@pytest.mark.parametrize("crossdb", [True, False])
+def test_crossdb_guard_sees_every_way_to_gate(monkeypatch, tmp_path, shape, crossdb):
+    root, db = CROSSDB_GATED_SHAPES[shape]()
+    db["allow_sql"] = False
+    ds = make_ds(monkeypatch, tmp_path, config={**root, "databases": {"lake": db}}, crossdb=crossdb)
+    if crossdb:
+        assert "crossdb" in refused(ds)
+    else:
+        start(ds)  # the control: same gate, cross-database queries off

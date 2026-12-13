@@ -63,9 +63,45 @@ def load(datasette) -> Settings:
     )
 
 
-def _has_gated_table(db_config: dict) -> bool:
+GATE_KEYS = ("allow", "permissions")
+
+
+def _gates(block) -> bool:
+    """A config block (root, database or table) that holds an allow or permissions key."""
+    return isinstance(block, dict) and any(k in block for k in GATE_KEYS)
+
+
+def _names_view_table(block) -> bool:
+    permissions = block.get("permissions") if isinstance(block, dict) else None
+    return isinstance(permissions, dict) and "view-table" in permissions
+
+
+def _tables(db_config: dict) -> list:
     tables = db_config.get("tables")
-    return isinstance(tables, dict) and any(isinstance(t, dict) and "allow" in t for t in tables.values())
+    return list(tables.values()) if isinstance(tables, dict) else []
+
+
+def _sql_gated(config: dict, db_config: dict) -> bool:
+    """A database whose tables free-form SQL could read past a gate.
+
+    Gated: a table with an allow or permissions key, or a permissions block
+    naming view-table on the database or at the root.
+    """
+    return (
+        any(_gates(t) for t in _tables(db_config))
+        or _names_view_table(db_config)
+        or _names_view_table(config)
+    )
+
+
+def _anything_gated(config: dict) -> bool:
+    """Any allow or permissions key at the root, on any database, or on any table."""
+    if _gates(config):
+        return True
+    databases = config.get("databases")
+    if not isinstance(databases, dict):
+        return False
+    return any(_gates(d) or any(_gates(t) for t in _tables(d)) for d in databases.values() if isinstance(d, dict))
 
 
 def check_sql_is_off_beside_gated_tables(datasette) -> None:
@@ -81,7 +117,7 @@ def check_sql_is_off_beside_gated_tables(datasette) -> None:
     if not isinstance(databases, dict):
         return
     for name, db_config in databases.items():
-        if not isinstance(db_config, dict) or not _has_gated_table(db_config):
+        if not isinstance(db_config, dict) or not _sql_gated(config, db_config):
             continue
         if "allow_sql" in db_config:
             if db_config["allow_sql"] is False:
@@ -89,22 +125,22 @@ def check_sql_is_off_beside_gated_tables(datasette) -> None:
         elif config.get("allow_sql") is False or datasette.setting("default_allow_sql") is False:
             continue
         raise _fail(
-            f"database {name!r} gives a table an allow block but leaves free-form SQL on; "
+            f"database {name!r} gates a table (allow or permissions) but leaves free-form SQL on; "
             f"set allow_sql: false on that database."
         )
 
 
 def check_no_cross_database_queries_beside_gated_tables(datasette) -> None:
-    """Cross-database queries must be off when any table is gated.
+    """Cross-database queries must be off when anything is gated.
 
     With crossdb on, every database is attached to _memory, and free-form SQL
     there reads a gated table whatever allow_sql says on that table's database.
     """
-    if not datasette.crossdb:
-        return
-    databases = (datasette.config or {}).get("databases")
-    if isinstance(databases, dict) and any(isinstance(d, dict) and _has_gated_table(d) for d in databases.values()):
-        raise _fail("a table has an allow block, so cross-database queries must be off; remove --crossdb.")
+    if datasette.crossdb and _anything_gated(datasette.config or {}):
+        raise _fail(
+            "the configuration gates something (an allow or permissions block), "
+            "so cross-database queries must be off; remove --crossdb."
+        )
 
 
 def check_no_local_password() -> None:
