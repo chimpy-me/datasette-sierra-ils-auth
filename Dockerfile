@@ -8,8 +8,8 @@ COPY pyproject.toml .
 COPY datasette_sierra_ils_auth/ datasette_sierra_ils_auth/
 COPY README.md .
 
-# Install plugin and datasette 1.0a23
-RUN uv pip install --system "datasette==1.0a23" .
+# Install plugin and datasette 1.0a48
+RUN uv pip install --system "datasette==1.0a48" .
 
 EXPOSE 8001
 

@@ -1,6 +1,6 @@
 [project]
 name = "datasette-sierra-ils-auth"
-version = "0.3.1"
+version = "1.0.0a1"
 description = "Datasette plugin for authenticating staff users against Sierra ILS REST API"
 readme = "README.md"
 authors = [{name = "Ray Voelker"}]
@@ -8,17 +8,17 @@ license = "MIT"
 classifiers=[
     "Framework :: Datasette"
 ]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
-    "datasette",
-    "sierra-ils-utils"
+    "datasette==1.0a48",
+    "jsonschema>=4.26",
+    "sierra-ils-utils==0.1.0",
 ]
 
 [dependency-groups]
 dev = [
     "pytest",
     "pytest-asyncio",
-    "pytest-cov>=7.0.0",
 ]
 
 [build-system]
