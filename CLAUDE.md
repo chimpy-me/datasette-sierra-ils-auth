@@ -36,6 +36,13 @@ tests/               by topic: the groups file, the superusers file, the sign-in
 - Groups live in the actor's `groups`, never in `roles`. Never gate a table on
   `id`.
 - Names match exactly, case included, after trimming spaces at both ends.
+- The session cookie (`ds_sierra_auth`, namespace `sierra-auth-2`) holds `id`,
+  `ts`, `env`, `system` and `staff` (whether the person held `staff` at
+  sign-in). A cookie for another `env` or `system` is nobody. While the groups
+  file is unusable, only `staff: true` gives `staff`; anyone else has no group.
+- A startup guard that needs to look inside a database runs in the startup
+  hook, never per request. Prove a leak against real Datasette before guarding
+  it, and give each refusal test a twin that starts.
 - A test of "nobody" or "refused" sits beside a test, in the same file and with
   the same set-up, that shows somebody let in.
 - The last two lines of `__init__.py` (`from datasette.plugins import pm` and

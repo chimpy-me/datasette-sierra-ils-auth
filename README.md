@@ -19,7 +19,9 @@ Datasette version. (The 0.3 releases are for older Datasette; see "Moving from
 - A separate file, the staff-groups file, lists who may sign in and which groups
   each person holds. The add-on does not decide that. It reads the file.
 - A person who is not in the file is refused, even with a correct password.
-- A signed cookie, set Secure, HttpOnly and SameSite=lax, keeps the person signed in for 24 hours. The groups are read
+- A signed cookie, set Secure, HttpOnly and SameSite=lax, keeps the person signed in for 24 hours. It holds the login,
+  the time of sign-in, the `environment`, the `system`, and whether the person held `staff` at sign-in. A cookie made
+  for another `environment` or another `system` signs nobody in. The groups are read
   from the file again on every request, so a change in the file shows up at once. Because the cookie is Secure, over plain
   http on any host other than localhost the browser will not send it and sign-in
   will not stick: serve the product over https.
@@ -29,9 +31,9 @@ Datasette version. (The 0.3 releases are for older Datasette; see "Moving from
   pages and nothing else.
 - Every sign-in event is written to a small log database.
 
-Datasette's own cookie plugin is switched off by this add-on. So `--root`,
-`ds_actor` cookies and signed API tokens do not sign anyone in. The add-on's
-cookie is the only way in.
+Datasette's own cookie plugin is switched off by this add-on. So `ds_actor`
+cookies and signed API tokens do not sign anyone in, and `--root` stops the
+start (see "The startup guards"). The add-on's cookie is the only way in.
 
 ## Install
 
@@ -59,11 +61,15 @@ A "product" here is one Datasette site that uses the add-on.
    file to start from is `examples/datasette.yml` in the repository; it sets
    `groups_path` and `environment`, the two required settings.
 
-4. Start Datasette with the signed-token setting off:
+4. Start Datasette with signed tokens and database downloads off:
 
    ```bash
-   datasette serve ground.db --config datasette.yaml --setting allow_signed_tokens off
+   datasette serve ground.db --config datasette.yaml \
+     --setting allow_signed_tokens off --setting default_allow_download off
    ```
+
+   Downloads must be off once anything is gated; with nothing gated you may
+   leave them on.
 
 5. If you gate any table, also do the steps under "Set up a product with a
    gated table". Datasette will not start until you have.
@@ -89,14 +95,25 @@ databases:
           groups: patron-data
 ```
 
-Start it with `--setting allow_signed_tokens off`, and without `--crossdb`.
+Start it with `--setting allow_signed_tokens off --setting default_allow_download off`,
+and without `--crossdb` or `--root`.
 
 Rules to follow:
 
+- Gate a table with an `allow` block under that database's `tables`, as above.
+  A database-level `permissions: {view-database: …}` does not gate its tables:
+  they stay open to anyone who knows their address. A `permissions` key must be
+  an action's full name (`view-table`, not `vt`); anything else gates nothing.
 - Gate on `groups`, never on `id`. A login name can be reused or mistyped; a
   group comes from the file.
 - Free-form SQL must be off for that database (`allow_sql: false`). With it on,
-  anybody who may run SQL could read the table past its gate.
+  anybody who may run SQL could read the table past its gate. A `permissions`
+  entry for `execute-sql` turns it back on, so leave that out.
+- Every view in a database with a gated table needs its own `allow` block under
+  `tables`. A view is read separately from the tables it uses, and the add-on
+  cannot tell which tables a view reads.
+- Database downloads must be off (`--setting default_allow_download off`): a
+  file attached with `-i` would otherwise be handed out whole, gated rows and all.
 - `superuser` does not open a gated table and cannot write.
 - Stored ("canned") queries under `queries:` run whatever `allow_sql` says. A
   stored query that reads a gated table hands its rows to whoever may run that
@@ -140,9 +157,9 @@ Two 0.3 settings are retired and stop startup if set; see "Moving from 0.3".
 | `SIERRA_API_BASE` | Yes | Sierra API base URL, for example `https://your-library.example/iii/sierra-api/v6`. |
 | `SIERRA_CLIENT_KEY` | Yes | Sierra API client key. |
 | `SIERRA_CLIENT_SECRET` | Yes | Sierra API client secret. |
-| `SIERRA_AUTH_DB_PATH` | No | Path to the sign-in log database. Default `./sierra_auth.db`. |
+| `SIERRA_AUTH_DB_PATH` | No | Path to the sign-in log database. Default `./sierra_auth.db`. It must be the log's own file, never a database Datasette serves. |
 | `SIERRA_AUTH_COOKIE_NAME` | No | Session cookie name. Default `ds_sierra_auth`. |
-| `SIERRA_AUTH_COOKIE_MAX_AGE` | No | Cookie life in seconds. Default `86400` (24 hours). |
+| `SIERRA_AUTH_COOKIE_MAX_AGE` | No | Cookie life in seconds, a whole number from 1 to `86400` (24 hours, the default). |
 | `SIERRA_AUTH_LOGIN_REDIRECT` | No | Where to go after signing in, as a path under `base_url`. Default `/`. |
 
 `SIERRA_AUTH_ADMIN_PASSWORD` is retired. If it is set, startup stops.
@@ -152,7 +169,8 @@ If the three Sierra variables are not all set, no one can sign in.
 ## The startup guards
 
 Datasette will not start, and the message names what to change, unless all of
-these hold. None of the messages prints a setting's value.
+these hold. They are checked in this order. None of the messages prints a
+setting's value.
 
 1. `groups_path` and `environment` are set (`groups_path` not blank), and
    `environment` is `prod` or `dev`. When set, `system` and `superusers_path`
@@ -161,20 +179,43 @@ these hold. None of the messages prints a setting's value.
    variable `SIERRA_AUTH_ADMIN_PASSWORD` is not set.
 3. The Datasette setting `allow_signed_tokens` is off
    (`--setting allow_signed_tokens off`).
-4. Free-form SQL is off for every database that has a gated table. A database
-   counts as having a gated table when a table in it has an `allow` or a
-   `permissions` key, or when a `permissions` block names `view-table` on that
-   database or at the top of the configuration. "Off" means one of:
-   the database says `allow_sql: false` itself; or it has no `allow_sql` key and
-   the top level says `allow_sql: false` or the setting `default_allow_sql` is
-   off. A database that says `allow_sql: true` (or an allow block) fails, even
-   when the top level says false.
-5. `--crossdb` is not used when anything is gated (an `allow` or `permissions`
+4. Datasette's root mode is off (no `--root`). With it on, any person whose
+   login is `root` would get every permission.
+5. `SIERRA_AUTH_COOKIE_MAX_AGE`, when set, is a whole number from 1 to 86400.
+6. The sign-in log file (`SIERRA_AUTH_DB_PATH`, or `./sierra_auth.db`) is not
+   also attached as a database. If it were, anyone could read it.
+7. Every gate names something that is there: a database named under
+   `databases` with an `allow` or `permissions` key (on it or on a table in it)
+   is attached; a table gated under `tables` is a table or view in that
+   database, with the same name, case included; and every key in a
+   `permissions` block is a Datasette action's full name.
+8. Free-form SQL is off for every attached database that has a gated table. A
+   database counts as having a gated table when a table in it has an `allow` or
+   a `permissions` key, when a `permissions` block on it names `view-table`, or
+   when the top of the configuration has an `allow` block or a `permissions`
+   block naming `view-table` (that makes every attached database count, named
+   under `databases` or not). "Off" means one of: the database says
+   `allow_sql: false` itself; or it has no `allow_sql` key and no `permissions`
+   entry for `execute-sql`, and the top level says `allow_sql: false` or the
+   setting `default_allow_sql` is off. A database that says `allow_sql: true`
+   (or an allow block) fails, even when the top level says false. A
+   `permissions` entry for `execute-sql` on a table in it fails whatever its
+   value, unless that value is `false`.
+9. `--crossdb` is not used when anything is gated (an `allow` or `permissions`
    key at the top, on a database, or on a table). Cross-database queries would
    read a gated table past its database's `allow_sql`.
+10. When anything is gated, database downloads are off (`--setting
+    default_allow_download off`) and no `permissions` block names
+    `view-database-download`.
+11. In every database counted in guard 8, each view has its own `allow` block
+    (or a `permissions` block naming `view-table`) under `tables`. The one
+    exception: no table in the database has a gate of its own, and an `allow`
+    block at the top or on the database covers everything in it.
 
 Startup also opens the sign-in log database (see "Moving from 0.3" for what that
-does to an old file). If it cannot, startup stops.
+does to an old file). If it cannot, or if the file has the old user and role
+tables but does not say it is a 0.3 sign-in log, startup stops and the file is
+not changed.
 
 ## The staff-groups file
 
@@ -185,7 +226,7 @@ earlier copy. At any moment it is in one of three states:
 |---|---|---|
 | GOOD | It reads, passes every check, is for this `environment`, and `checked_at` is no more than three days old. | Each person gets the groups the file gives them. A grant stops on the day after its `ends_on`. |
 | STALE | It is good but `checked_at` is more than three days old (or more than an hour in the future). | A notice: "The staff list is out of date, so only basic staff access is on for now." People in the file keep `staff` only, and only if the file gives them `staff`. |
-| UNUSABLE | Missing, unreadable, not valid, or for the other environment. | New sign-ins are closed ("Sign-in is closed for now because the staff list is missing or cannot be used."). A person already signed in keeps `staff` and nothing higher, with a notice. |
+| UNUSABLE | Missing, unreadable, not valid, or for the other environment. | New sign-ins are closed ("Sign-in is closed for now because the staff list is missing or cannot be used."). A person already signed in keeps `staff`, and nothing higher, only if they held `staff` when they signed in (the cookie records it); anyone else stays signed in with no group. Both see a notice. |
 
 ### What a person is told when sign-in fails
 
@@ -300,8 +341,8 @@ Read this before the first 1.0 start.
 - New required settings: `groups_path` and `environment`.
 - Everyone signs in again. The cookie format changed, so 0.3 cookies sign nobody in.
 - A product's own roles have no home on 1.0 yet.
-- API tokens and `--root` do not work (see "What it does").
-- The upgrade runs at startup. It drops the old user, role and permission tables
+- API tokens do not work, and `--root` stops the start (see "What it does").
+- The upgrade runs at startup. In a file whose version row says 1 or 2, it drops the old user, role and permission tables
   (these held password hashes), vacuums the file so freed pages are zeroed, and
   empties the write-ahead log, then marks the database version 3. If anything
   fails it stops with a message and tries again at the next start. What it
@@ -335,7 +376,7 @@ made up.
 - Groups come from the staff-groups file, read on every request. Local users,
   roles, the admin pages and the built-in admin account are gone.
 - A superusers file and the `superuser` role for two maintenance pages.
-- Five startup guards.
+- Eleven startup guards.
 - The sign-in log database is upgraded to version 3 at startup.
 
 ### 0.3.1 and earlier
