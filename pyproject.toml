@@ -38,6 +38,7 @@ sierra_ils_auth = "datasette_sierra_ils_auth"
 [tool.pytest.ini_options]
 asyncio_mode = "strict"
 asyncio_default_fixture_loop_scope = "function"
+markers = ["slow: builds a wheel and a venv and runs a real server; leave out with -m \"not slow\""]
 
 [tool.setuptools.package-data]
 datasette_sierra_ils_auth = ["static/*", "templates/*", "contract/*"]
