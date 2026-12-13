@@ -42,6 +42,17 @@ def test_environment_must_be_prod_or_dev(monkeypatch, tmp_path):
     assert "test" not in message  # the value may come from the process environment; never printed
 
 
+def test_the_retired_local_password_stops_startup(monkeypatch, tmp_path):
+    secret = "zq-local-secret-4417"
+    ds = make_ds(monkeypatch, tmp_path)
+    monkeypatch.setenv("SIERRA_AUTH_ADMIN_PASSWORD", secret)
+    message = refused(ds)
+    assert "SIERRA_AUTH_ADMIN_PASSWORD" in message and "retired" in message
+    assert secret not in message
+    monkeypatch.delenv("SIERRA_AUTH_ADMIN_PASSWORD")  # the same set-up without it starts
+    start(make_ds(monkeypatch, tmp_path))
+
+
 @pytest.mark.parametrize("gone", ["default_role", "seed_roles"])
 def test_a_retired_setting_stops_startup(monkeypatch, tmp_path, gone):
     message = refused(make_ds(monkeypatch, tmp_path, **{gone: "viewer"}))

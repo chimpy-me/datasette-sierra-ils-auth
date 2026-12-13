@@ -4,7 +4,7 @@ import pytest
 
 from datasette_sierra_ils_auth import menu_links
 
-from .helpers import ADMIN_PW, make_ds, post_login
+from .helpers import SIERRA_PW, install_sierra, make_ds, post_login
 
 pytestmark = pytest.mark.asyncio
 
@@ -14,7 +14,8 @@ BASE = {"base_url": "/alt-review/"}
 async def test_login_success_redirects_under_base_url(monkeypatch, tmp_path):
     ds = make_ds(monkeypatch, tmp_path, settings=BASE)
     await ds.invoke_startup()
-    r = await post_login(ds, "admin", ADMIN_PW)
+    install_sierra(ds)
+    r = await post_login(ds, "xmember", SIERRA_PW)
     assert r.headers["location"] == "/alt-review/"
 
 
@@ -22,7 +23,8 @@ async def test_login_redirect_env_is_relative_to_base_url(monkeypatch, tmp_path)
     ds = make_ds(monkeypatch, tmp_path, settings=BASE)
     monkeypatch.setenv("SIERRA_AUTH_LOGIN_REDIRECT", "/review/queue")
     await ds.invoke_startup()
-    r = await post_login(ds, "admin", ADMIN_PW)
+    install_sierra(ds)
+    r = await post_login(ds, "xmember", SIERRA_PW)
     assert r.headers["location"] == "/alt-review/review/queue"
 
 

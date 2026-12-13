@@ -11,7 +11,7 @@ from datasette_sierra_ils_auth.auth_db import AuthDB
 
 from .groups_fixture import make_doc, write_doc
 
-ADMIN_PW = "adminpw"
+SIERRA_PW = "made-up-pw 1"  # the stand-in Sierra accepts this password, spaces included
 GROUPS_FILE = "staff-groups.json"
 _DEFAULT = object()
 
@@ -31,7 +31,7 @@ def make_ds(
                 "SIERRA_AUTH_LOGIN_REDIRECT"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("SIERRA_AUTH_DB_PATH", str(tmp_path / "auth.db"))
-    monkeypatch.setenv("SIERRA_AUTH_ADMIN_PASSWORD", ADMIN_PW)
+    monkeypatch.delenv("SIERRA_AUTH_ADMIN_PASSWORD", raising=False)
     path = tmp_path / GROUPS_FILE
     if doc is _DEFAULT:
         doc = make_doc()
@@ -59,18 +59,43 @@ def auth_db_for(tmp_path) -> AuthDB:
     return AuthDB(Path(tmp_path / "auth.db"))
 
 
-def add_local_user(tmp_path, login, password):
-    """A local-password account (no Sierra) with NO role, as a first sign-in would leave it."""
-    db = auth_db_for(tmp_path)
-    conn = db._connect()
-    try:
-        conn.execute(
-            "INSERT OR IGNORE INTO users (sierra_login, password_hash) VALUES (?, ?)",
-            (login, AuthDB.hash_password(password)),
-        )
-        conn.commit()
-    finally:
-        conn.close()
+class FakeResponse:
+    def __init__(self, status_code, body=None):
+        self.status_code = status_code
+        self._body = body
+
+    def json(self):
+        if self._body is None:
+            raise ValueError("no body")
+        return self._body
+
+
+class FakeSierra:
+    """Stand-in for the Sierra client: records every call.
+
+    Accepts SIERRA_PW for any login (204); anything else gets 400 with code 108.
+    `status`/`body` force one answer; `error` makes every call raise.
+    """
+
+    def __init__(self, password=SIERRA_PW, status=None, body=None, error=None):
+        self.password, self.status, self.body, self.error = password, status, body, error
+        self.calls = []
+
+    async def async_request(self, method, url, json=None):
+        self.calls.append((method, url, json))
+        if self.error:
+            raise self.error
+        if self.status is not None:
+            return FakeResponse(self.status, self.body)
+        if json and json.get("password") == self.password:
+            return FakeResponse(204)
+        return FakeResponse(400, {"code": 108, "specificCode": 0, "httpStatus": 400, "name": "Invalid credentials"})
+
+
+def install_sierra(ds, client=None) -> FakeSierra:
+    """Put a stand-in Sierra client where get_sierra_client reads it (after startup)."""
+    ds._sierra_client = client or FakeSierra()
+    return ds._sierra_client
 
 
 async def post_login(ds, username, password, headers=None):
@@ -88,7 +113,7 @@ def session_cookie(response):
             return cookie.value
 
 
-async def sign_in(ds, username, password):
+async def sign_in(ds, username, password=SIERRA_PW):
     """Sign in through the real login view; return the actor Datasette sees."""
     r = await post_login(ds, username, password)
     assert r.status_code == 302, r.text

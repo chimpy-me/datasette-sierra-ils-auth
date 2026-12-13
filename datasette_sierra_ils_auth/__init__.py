@@ -53,7 +53,7 @@ def get_sierra_client(datasette) -> SierraAPI | None:
 
 @hookimpl
 def startup(datasette):
-    """Check the configuration, then initialize the Sierra API client and admin account."""
+    """Check the configuration, then initialize the Sierra API client."""
     settings.check_startup(datasette)
 
     base_url = os.environ.get("SIERRA_API_BASE")
@@ -68,12 +68,6 @@ def startup(datasette):
         )
     else:
         datasette._sierra_client = None
-
-    # Create/update built-in admin account if password is configured
-    admin_password = os.environ.get("SIERRA_AUTH_ADMIN_PASSWORD")
-    if admin_password:
-        auth_db = get_auth_db(datasette)
-        auth_db.create_or_update_admin(admin_password)
 
 
 def _session_name(payload, environment: str) -> str | None:

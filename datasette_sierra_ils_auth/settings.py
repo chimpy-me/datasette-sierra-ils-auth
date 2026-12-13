@@ -6,6 +6,7 @@ value: plugin settings may come from the process environment.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -106,9 +107,19 @@ def check_no_cross_database_queries_beside_gated_tables(datasette) -> None:
         raise _fail("a table has an allow block, so cross-database queries must be off; remove --crossdb.")
 
 
+def check_no_local_password() -> None:
+    """The built-in admin password is gone; a deployment still setting it must say so out loud."""
+    if os.environ.get("SIERRA_AUTH_ADMIN_PASSWORD") is not None:
+        raise _fail(
+            "the environment variable SIERRA_AUTH_ADMIN_PASSWORD is retired; remove it. "
+            "Staff sign in with their Sierra login and password, and the staff-groups file says who may."
+        )
+
+
 def check_startup(datasette) -> Settings:
     """Every startup guard, in order. Returns the checked settings."""
     loaded = load(datasette)
+    check_no_local_password()
     if datasette.setting("allow_signed_tokens") is not False:
         raise _fail("turn the Datasette setting allow_signed_tokens off (--setting allow_signed_tokens off).")
     check_sql_is_off_beside_gated_tables(datasette)
