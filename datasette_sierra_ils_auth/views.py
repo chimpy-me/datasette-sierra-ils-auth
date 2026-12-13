@@ -173,9 +173,17 @@ async def login(datasette, request):
 
 
 async def logout(datasette, request):
-    """Handle logout - clear the session cookie."""
+    """GET shows a page with a button; only its POST clears the cookie, as Datasette's own /-/logout does.
+
+    A plain GET would let any other site sign a person out. Datasette refuses a cross-site POST.
+    """
+    if request.method != "POST":
+        if not request.actor:
+            return Response.redirect(datasette.urls.path("/"))
+        return Response.html(await datasette.render_template("sierra_auth_logout.html", request=request))
+
     response = Response.redirect(datasette.urls.path("/"))
-    response.set_cookie(COOKIE_NAME, "", expires=0)
+    response.set_cookie(COOKIE_NAME, "", expires=0, max_age=0)  # as Datasette clears its own
 
     # Log the logout if we can identify the user
     cookie = request.cookies.get(COOKIE_NAME)

@@ -17,7 +17,7 @@ datasette_sierra_ils_auth/
   sign_in_log.py     the sign-in log table; upgrade of old databases
   throttle.py        failed sign-in counter (in memory)
   contract/          schema files, RELEASED.sha256, shared examples
-  templates/         sierra_auth_login.html, sierra_auth_error.html
+  templates/         sierra_auth_login.html, _logout.html, _error.html
 tests/               by topic: the groups file, the superusers file, the sign-in
                      log, settings and guards, hooks and the actor, sign-in
                      views and redirects, the cookie, notices, the throttle,

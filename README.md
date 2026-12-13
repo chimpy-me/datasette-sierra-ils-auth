@@ -29,6 +29,8 @@ Datasette version. (The 0.3 releases are for older Datasette; see "Moving from
   `allow` blocks (see "Set up a product with a gated table").
 - A few people on each host can be named `superuser`. That opens two maintenance
   pages and nothing else.
+- A person signs out at `/-/sierra-auth/logout`, with a button. Opening the address
+  alone signs nobody out, so another site cannot do it for them.
 - Every sign-in event is written to a small log database.
 
 Datasette's own cookie plugin is switched off by this add-on. So `ds_actor`
@@ -47,11 +49,17 @@ Once it is, install it in the same environment as Datasette (the add-on pulls in
 the exact Datasette it pins):
 
 ```bash
+datasette install datasette-sierra-ils-auth==1.0.0a1
+```
+
+or, with pip:
+
+```bash
 pip install --pre datasette-sierra-ils-auth
 ```
 
-The plain command, without `--pre`, installs the latest 0.3 release, which is for
-older Datasette. You can also name the version: `pip install datasette-sierra-ils-auth==1.0.0a1`.
+Without the version number or `--pre`, either command installs the latest 0.3
+release, which is for older Datasette.
 
 ## How to set a product up
 
@@ -347,6 +355,9 @@ Read this before the first 1.0 start.
 - Retired settings: `default_role` and `seed_roles`. Startup stops if either is
   set. Also retired: the variable `SIERRA_AUTH_ADMIN_PASSWORD` (the built-in
   admin account is gone).
+- `GET /-/sierra-auth/logout` now shows a button. A link to it still works, but a
+  script that signed out by opening it must send a POST.
+- The actor's name is under `display`, the key Datasette looks for, not `display_name`.
 - Retired pages: the admin pages for users and roles. Who may do what now comes
   from the staff-groups file.
 - New required settings: `groups_path` and `environment`.
@@ -388,6 +399,7 @@ made up.
   roles, the admin pages and the built-in admin account are gone.
 - A superusers file and the `superuser` role for two maintenance pages.
 - Eleven startup guards.
+- Signing out takes a button press (a POST), not just opening the address.
 - The sign-in log database is upgraded to version 3 at startup.
 
 ### 0.3.1 and earlier

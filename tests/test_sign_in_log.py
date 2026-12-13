@@ -177,7 +177,7 @@ async def test_signing_in_and_out_writes_the_log(monkeypatch, tmp_path):
     await ds.invoke_startup()
     install_sierra(ds)
     _, cookie = await sign_in(ds, "xmember")
-    await ds.client.get("/-/sierra-auth/logout", cookies={"ds_sierra_auth": cookie})
+    await ds.client.post("/-/sierra-auth/logout", cookies={"ds_sierra_auth": cookie})
     conn = sqlite3.connect(tmp_path / "auth.db")
     events = [r[0] for r in conn.execute("SELECT event FROM auth_log ORDER BY id")]
     conn.close()

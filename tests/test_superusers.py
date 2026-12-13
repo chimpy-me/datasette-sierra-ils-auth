@@ -112,7 +112,7 @@ async def test_superuser_reaches_the_maintenance_pages(monkeypatch, tmp_path):
     ds = await started(monkeypatch, tmp_path, superusers_doc("xsuper"))
     assert await actor_for(ds, "xsuper") == {
         "id": "xsuper",
-        "display_name": "xsuper",
+        "display": "xsuper",
         "groups": ["staff"],
         "roles": ["superuser"],
     }
@@ -227,7 +227,7 @@ async def test_superuser_lapses_when_the_groups_file_is_stale_or_unusable(monkey
     else:
         groups.unlink()
     actor = await actor_for(ds, "xsuper")
-    assert actor == {"id": "xsuper", "display_name": "xsuper", "groups": ["staff"]}
+    assert actor == {"id": "xsuper", "display": "xsuper", "groups": ["staff"]}
     for page in MAINTENANCE_PAGES:
         assert (await get(ds, page, "xsuper")).status_code == 403, page
 
@@ -251,7 +251,7 @@ async def test_superuser_lapses_when_the_groups_file_is_stale_or_unusable(monkey
 async def test_a_bad_superusers_file_makes_nobody_superuser(monkeypatch, tmp_path, bad):
     text = {"not JSON": "{not json", "deeply nested": "[" * 100_000}
     ds = await started(monkeypatch, tmp_path, None if bad == "missing" else text.get(bad, bad) if isinstance(bad, str) else bad)
-    assert await actor_for(ds, "xsuper") == {"id": "xsuper", "display_name": "xsuper", "groups": ["staff"]}
+    assert await actor_for(ds, "xsuper") == {"id": "xsuper", "display": "xsuper", "groups": ["staff"]}
     for page in MAINTENANCE_PAGES:
         assert (await get(ds, page, "xsuper")).status_code == 403, page
     assert (await get(ds, "/lake/patrons", "xmember")).status_code == 200  # requests still answered

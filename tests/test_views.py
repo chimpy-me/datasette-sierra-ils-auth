@@ -4,7 +4,7 @@ import pytest
 
 from datasette_sierra_ils_auth import COOKIE_NAME, COOKIE_NAMESPACE
 
-from .helpers import SIERRA_PW, FakeSierra, install_sierra, make_ds
+from .helpers import SIERRA_PW, FakeSierra, install_sierra, make_ds, own_cookie
 
 
 @pytest.fixture
@@ -84,8 +84,48 @@ async def test_login_success_sets_cookie(ds):
 
 @pytest.mark.asyncio
 async def test_logout_redirects(ds):
-    """Logout should redirect to home."""
-    response = await ds.client.get("/-/sierra-auth/logout", follow_redirects=False)
+    """Signing out goes home."""
+    response = await ds.client.post("/-/sierra-auth/logout", follow_redirects=False)
 
     assert response.status_code == 302  # Redirect
     assert response.headers.get("location") == "/"
+
+
+LOGOUT = "/-/sierra-auth/logout"
+
+
+def clears_cookie(response):
+    return any(
+        v.startswith(f'{COOKIE_NAME}="";') and "Max-Age=0" in v for v in response.headers.get_list("set-cookie")
+    )
+
+
+@pytest.mark.asyncio
+async def test_opening_the_logout_address_signs_nobody_out(ds):
+    """A link or an image on another site can make a browser open an address: that must not sign anyone out."""
+    await ds.invoke_startup()
+    cookies = own_cookie(ds, "xmember")
+    page = await ds.client.get(LOGOUT, cookies=cookies, follow_redirects=False)
+    assert page.status_code == 200
+    assert "xmember" in page.text and '<form class="core" method="post">' in page.text
+    assert not clears_cookie(page)
+    # Signed out already: nothing to ask, so home.
+    anon = await ds.client.get(LOGOUT, follow_redirects=False)
+    assert anon.status_code == 302 and anon.headers["location"] == "/"
+    # The button does sign out.
+    out = await ds.client.post(LOGOUT, cookies=cookies, follow_redirects=False)
+    assert out.status_code == 302 and clears_cookie(out)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "headers", [{"Sec-Fetch-Site": "cross-site"}, {"Origin": "https://elsewhere.example"}], ids=["fetch-site", "origin"]
+)
+async def test_another_site_cannot_post_a_logout(ds, headers):
+    """Datasette's own cross-site check refuses it; this pins that our route is behind it."""
+    await ds.invoke_startup()
+    cookies = own_cookie(ds, "xmember")
+    refused = await ds.client.post(LOGOUT, cookies=cookies, headers=headers, follow_redirects=False)
+    assert refused.status_code == 403 and not clears_cookie(refused)
+    same = await ds.client.post(LOGOUT, cookies=cookies, headers={"Sec-Fetch-Site": "same-origin"}, follow_redirects=False)
+    assert same.status_code == 302 and clears_cookie(same)

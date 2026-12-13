@@ -29,7 +29,7 @@ async def actor_for(ds, cookies=None, headers=None):
 async def test_groups_are_in_groups_and_nowhere_else(monkeypatch, tmp_path):
     ds = await started(monkeypatch, tmp_path)
     actor = await actor_for(ds, own_cookie(ds, "xadmin"))
-    assert actor == {"id": "xadmin", "display_name": "xadmin", "groups": ["admin", "staff"]}
+    assert actor == {"id": "xadmin", "display": "xadmin", "groups": ["admin", "staff"]}
     assert "roles" not in actor and "_permissions" not in actor
 
 
@@ -65,7 +65,7 @@ async def test_a_deeply_nested_file_is_unusable_not_a_crash(monkeypatch, tmp_pat
 async def test_unusable_file_gives_no_groups_without_the_staff_flag(monkeypatch, tmp_path, staff):
     ds = await started(monkeypatch, tmp_path, doc=None)
     assert await actor_for(ds, own_cookie(ds, "xmember", staff=staff)) == {
-        "id": "xmember", "display_name": "xmember", "groups": []}
+        "id": "xmember", "display": "xmember", "groups": []}
     # Twin, same set-up: the flag true keeps staff.
     assert (await actor_for(ds, own_cookie(ds, "xmember", staff=True)))["groups"] == ["staff"]
 

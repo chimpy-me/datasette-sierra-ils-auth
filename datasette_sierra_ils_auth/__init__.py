@@ -146,7 +146,7 @@ def actor_from_request(datasette, request):
         groups = view.groups_for(s.system, name)
         if groups is None:
             return None
-    actor = {"id": name, "display_name": name, "groups": groups}
+    actor = {"id": name, "display": name, "groups": groups}
     # superuser needs the groups file GOOD and the person in it (both hold here when GOOD).
     if view.state is FileState.GOOD and is_superuser(s.superusers_path, s.system, name):
         actor["roles"] = ["superuser"]

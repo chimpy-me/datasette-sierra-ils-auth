@@ -31,7 +31,7 @@ async def test_login_redirect_env_is_relative_to_base_url(monkeypatch, tmp_path)
 async def test_logout_stays_under_base_url(monkeypatch, tmp_path):
     ds = make_ds(monkeypatch, tmp_path, settings=BASE)
     await ds.invoke_startup()
-    out = await ds.client.get("/-/sierra-auth/logout", follow_redirects=False)
+    out = await ds.client.post("/-/sierra-auth/logout", follow_redirects=False)
     assert out.headers["location"] == "/alt-review/"
 
 

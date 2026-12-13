@@ -38,7 +38,7 @@ def test_returns_none_for_a_cookie_signed_in_another_namespace(ds):
 
 def test_returns_actor_with_groups_for_valid_session(ds):
     actor = actor_from_request(ds, request_with(own_cookie(ds, "xmember")))
-    assert actor == {"id": "xmember", "display_name": "xmember", "groups": ["patron-data", "staff"]}
+    assert actor == {"id": "xmember", "display": "xmember", "groups": ["patron-data", "staff"]}
 
 
 @pytest.mark.parametrize("login", ["root", "xmember"])
