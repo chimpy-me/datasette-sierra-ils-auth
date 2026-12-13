@@ -61,6 +61,7 @@ def version(path):
 def plant_v2(path, wal=False, mode=None):
     """A v2 database with a log row, a user, a role grant and a password hash. Returns the open connection."""
     conn = sqlite3.connect(path)
+    conn.execute("PRAGMA secure_delete=OFF")  # builds differ in the default; planted bytes must stay where they fall
     if wal:
         mode = "WAL"
     if mode:
@@ -221,15 +222,34 @@ def test_a_busy_write_ahead_log_stops_the_upgrade_and_the_next_try_finishes_it(t
     other.close()
 
 
-def test_hash_bytes_left_on_freed_pages_before_the_upgrade_are_scrubbed(tmp_path):
+@pytest.mark.parametrize("how", ["rows deleted", "table dropped"])
+def test_hash_bytes_left_on_freed_pages_before_the_upgrade_are_scrubbed(tmp_path, how):
     path = tmp_path / "log.db"
     conn = plant_v2(path)
-    conn.execute("DELETE FROM users")  # without secure_delete: the bytes stay on a freed page or cell
+    conn.executemany(
+        "INSERT INTO users (sierra_login, password_hash) VALUES (?, ?)",
+        [(f"xghost{i}", HASH + str(i)) for i in range(400)],
+    )
     conn.commit()
+    if how == "rows deleted":
+        conn.execute("DELETE FROM users")
+    else:
+        conn.execute("DROP TABLE users")
+    conn.commit()
+    assert conn.execute("PRAGMA freelist_count").fetchone()[0] > 0  # control: free pages exist
     conn.close()
-    assert b"scrypt$" in leftover_bytes(path)  # control
+    assert leftover_bytes(path).count(b"scrypt$") >= 400  # control: the hashes are still on disk
     SignInLog(path)
-    assert b"scrypt$" not in leftover_bytes(path)
+    assert leftover_bytes(path).count(b"scrypt$") == 0
+
+
+def test_opening_a_scrubbed_file_writes_nothing(tmp_path):
+    path = tmp_path / "log.db"
+    plant_v2(path).close()
+    SignInLog(path)
+    before = (path.stat().st_mtime_ns, path.read_bytes())
+    SignInLog(path)
+    assert (path.stat().st_mtime_ns, path.read_bytes()) == before
 
 
 def test_record_after_the_file_is_deleted_rebuilds_the_log(tmp_path):

@@ -8,8 +8,9 @@ and from its write-ahead log or rollback journal, and only then writes version 3
 A version below 3 means "not finished", so the next start tries again.
 
 What this cannot reach: disk blocks of a journal file that was already deleted
-before the upgrade (the file system may still hold them), and any backup or
-copy of the database taken earlier.
+before the upgrade (the file system may still hold them), any backup or
+copy of the database taken earlier, and the temporary files and journal that
+VACUUM itself uses, which SQLite unlinks and does not wipe.
 """
 
 import sqlite3
@@ -67,6 +68,12 @@ def _upgrade(path: Path) -> None:
         except BaseException:
             conn.execute("ROLLBACK")
             raise
+        # Freed pages (from rows or tables deleted long ago, without secure_delete) still hold old bytes:
+        # VACUUM rewrites the file, and with secure_delete on it zeroes what it frees.
+        try:
+            conn.execute("VACUUM")
+        except sqlite3.Error as e:
+            raise ScrubIncomplete(f"the database could not be vacuumed ({e})") from e
         # Step B: make the leftovers go.
         mode = conn.execute("PRAGMA journal_mode").fetchone()[0].lower()
         if mode == "wal":
